@@ -93,3 +93,19 @@ Expected: all tests pass. They cover:
 ## Results
 
 Record the date, run URLs and outcome of each live check above here.
+
+### 2026-12-16
+
+Bootstrap tag `v0.0.0` was created on `a978a73`, followed by commits `b3ec8da`, `b7e52e6` and `cb59c3c`.
+
+| Check | Outcome | Evidence |
+|---|---|---|
+| First dev builds (§2) | Two delivery defects found and fixed, both covered by regression tests. In `b7e52e6`, `runner.temp` isn't allowed in job-level `env`, so the run failed at startup. In `cb59c3c`, Info-ZIP read the job variable `ZIP` as options, which the test step caught before publishing. | Runs 49675150101 and 49675443896 |
+| Dev build `0.0.3` (§2, R1, R7) | ✅ 3 commits after `v0.0.0` gave `0.0.3`. `dev` was created as a pre-release (not latest) with one `speckit-factory.zip` stamped `0.0.3` that includes `LICENSE`, and its notes carry both markers. | [Run 49675742303](https://github.com/markusheiliger/speckit-factory/actions/runs/49675742303) |
+| Consumer install (SC-002) | ✅ In a fresh Spec Kit 1.4.8 project, `specify extension list` shows "Spec Kit Factory (v0.0.3)" installed from the stable `dev` URL. | Local |
+| Re-run of an older run (§3, FR-003) | ✅ Re-running the `b7e52e6` run succeeded with the "newer commit" notice, and `dev` was unchanged. | Run 49675443896, attempt 2 |
+| Promotion (§4, SC-003, SC-004) | ✅ Release `v0.1.0` is latest, its tag points to `cb59c3c`, its package is stamped and installs as `0.1.0`, and `dev` was restored as a pre-release. The release job took 14 s. | [v0.1.0](https://github.com/markusheiliger/speckit-factory/releases/tag/v0.1.0), run 49676102432 |
+| Re-run of a tagged commit (§3, FR-003) | ✅ Re-running the `cb59c3c` dev build succeeded with "already released as v0.1.0", and `dev` was unchanged. | Run 49675742303, attempt 2 |
+| Next push builds `0.1.1` (§4 step 3) | Not run yet; it happens on the next push to `main`. | — |
+| Duplicate release (§4 step 4), ignored release (§5), rapid pushes (§3) | Not run (the maintainer did not approve them in this session). | — |
+| Tag move across workflow changes (R7) | Not exercised yet. The first build created `dev`, so the force-move path runs on the next dev build. | — |

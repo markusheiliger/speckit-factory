@@ -298,7 +298,7 @@ needs approval (Phase 5).
     skipped;
   - load `.github/workflows/release.yml` with PyYAML;
   - read it against `contracts/release-workflow.md` to check consistency.
-- [ ] T030 **Approval gate** (research R9). Ask the maintainer for explicit approval. Then:
+- [X] T030 **Approval gate** (research R9). Ask the maintainer for explicit approval. Then:
   1. commit the feature changes;
   2. create and push the bootstrap tag with `git tag v0.0.0 origin/main` and
      `git push origin v0.0.0`, per data-model.md `Version tag.Name` and `Version tag.Creators`
