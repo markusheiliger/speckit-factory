@@ -81,6 +81,11 @@ class ReleaseWorkflowTriggerTests(unittest.TestCase):
         self.assertEqual(self.jobs["release"]["concurrency"],
                          {"group": "speckit-factory-release", "cancel-in-progress": False})
 
+    def test_job_env_uses_only_job_level_contexts(self):
+        for name, job in self.jobs.items():
+            for key, value in job.get("env", {}).items():
+                self.assertNotIn("runner.", str(value), f"{name}.env.{key}")
+
     def test_no_branch_commits_and_scripts_run_through_bash(self):
         for job in self.jobs.values():
             for step in job["steps"]:

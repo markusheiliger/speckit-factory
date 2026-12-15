@@ -25,7 +25,7 @@ jobs:
       C: ${{ github.sha }}
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
-      ZIP: ${{ runner.temp }}/speckit-factory.zip
+      ZIP: dist/speckit-factory.zip
       DEV_URL: https://github.com/${{ github.repository }}/releases/download/dev/speckit-factory.zip
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -164,7 +164,7 @@ jobs:
     env:
       C: ${{ github.sha }}
       GH_TOKEN: ${{ github.token }}
-      ZIP: ${{ runner.temp }}/speckit-factory.zip
+      ZIP: dist/speckit-factory.zip
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:

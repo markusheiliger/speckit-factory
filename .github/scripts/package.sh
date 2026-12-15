@@ -29,6 +29,7 @@ count=$(tr -d '\r' <"$manifest" | grep -c '^  version: "0\.0\.0"$' || true)
 [[ "$count" -eq 1 ]] || fail "src/speckit-factory/extension.yml must contain exactly one '  version: \"0.0.0\"' line (found $count)"
 sed -i "s/^  version: \"0\.0\.0\"\(\r\{0,1\}\)$/  version: \"$version\"\1/" "$manifest"
 
+mkdir -p "$(dirname "$output")"
 output_dir=$(cd "$(dirname "$output")" && pwd)
 output_path="$output_dir/$(basename "$output")"
 rm -f "$output_path"
