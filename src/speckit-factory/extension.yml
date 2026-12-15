@@ -3,21 +3,42 @@ schema_version: "1.0"
 extension:
   id: "speckit-factory"
   name: "Spec Kit Factory"
-  version: "0.1.0"
-  description: "A starting point for custom Spec Kit commands."
+  version: "0.0.0"
+  description: "Commands that automate spec-driven development, including the Graduate skill and UTC spec prefixes."
   author: "Markus Heiliger"
   repository: "https://github.com/markusheiliger/speckit-factory"
   license: "MIT"
 
 requires:
-  speckit_version: ">=0.1.0"
+  # Verified for the graduate workflow: local YAML runs, do-while, gate verdict inputs,
+  # command capture, shell env bindings, expression filters and resume --input.
+  speckit_version: ">=1.4.8"
+  tools:
+    - name: "copilot"
+      required: true
+  commands:
+    - "speckit.clarify"
+    - "speckit.plan"
+    - "speckit.tasks"
+    - "speckit.analyze"
 
 provides:
   commands:
-    - name: "speckit.speckit-factory.hello"
-      file: "commands/hello.md"
-      description: "Confirm the extension is available."
+    - name: "speckit.speckit-factory.graduate"
+      file: "commands/graduate.md"
+      description: "Drive an existing feature specification to ready-to-implement."
+      resources:
+        - "workflows/graduate.yml"
+    - name: "speckit.speckit-factory.timestamp"
+      file: "commands/timestamp.md"
+      description: "Use UTC for timestamp-based spec directory prefixes before specification."
+
+hooks:
+  before_specify:
+    command: "speckit.speckit-factory.timestamp"
+    optional: false
+    description: "Use a UTC timestamp prefix for the new spec directory"
 
 tags:
   - "utility"
-  - "template"
+  - "workflow"

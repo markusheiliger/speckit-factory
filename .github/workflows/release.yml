@@ -1,40 +1,276 @@
 name: Release extension
 
+# Versions come from v tags (see docs/README.md#release):
+# - every push to main publishes a dev package to the rolling `dev` pre-release;
+# - promoting `dev` to a full release tags the tested commit major.(minor+1).0 and publishes it.
 on:
+  push:
+    branches: [main]
   release:
-    types: [published]
+    types: [released]
 
 permissions:
   contents: read
 
 jobs:
-  release:
+  dev-build:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    concurrency:
+      group: speckit-factory-dev
+      cancel-in-progress: false
+    env:
+      C: ${{ github.sha }}
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      ZIP: ${{ runner.temp }}/speckit-factory.zip
+      DEV_URL: https://github.com/${{ github.repository }}/releases/download/dev/speckit-factory.zip
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: ${{ github.event.release.tag_name }}
-          persist-credentials: false
-      - name: Check release version
-        env:
-          TAG: ${{ github.event.release.tag_name }}
+          fetch-depth: 0
+      - name: Skip already released or superseded commits
+        id: guard
         run: |
-          version=$(sed -n 's/^  version: "\(.*\)"$/\1/p' src/speckit-factory/extension.yml)
-          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || "$TAG" != "v$version" ]]; then
-            echo "Release tag must be v followed by the extension.yml version (X.Y.Z)." >&2
+          set -euo pipefail
+          tag=$(git tag --points-at "$C" --list 'v[0-9]*.[0-9]*.[0-9]*' | head -n 1)
+          head=$(git ls-remote origin refs/heads/main | cut -f1)
+          if [[ -n "$tag" ]]; then
+            reason="Commit $C is already released as $tag; dev keeps its current package."
+          elif [[ "$head" != "$C" ]]; then
+            reason="A newer commit ($head) is on main; dev keeps its current package."
+          else
+            echo "skip=false" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "::notice::$reason"
+          echo "skip=true" >>"$GITHUB_OUTPUT"
+          echo "reason=$reason" >>"$GITHUB_OUTPUT"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: steps.guard.outputs.skip == 'false'
+        with:
+          python-version: "3.x"
+      - name: Install test dependencies
+        if: steps.guard.outputs.skip == 'false'
+        run: pip install -r requirements-dev.txt
+      - name: Run tests
+        if: steps.guard.outputs.skip == 'false'
+        run: python -m unittest discover -s tests
+      - name: Require a reachable v tag
+        if: steps.guard.outputs.skip == 'false'
+        run: |
+          if ! git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' >/dev/null 2>&1; then
+            echo "::error::No v tag is reachable from $C; create the bootstrap tag v0.0.0 on main."
             exit 1
           fi
-      - name: Package extension
-        run: |
-          package="$RUNNER_TEMP/speckit-factory"
-          mkdir -p "$package"
-          cp -R src/speckit-factory/. "$package/"
-          cp LICENSE "$package/LICENSE"
-          (cd "$package" && zip -r "$RUNNER_TEMP/speckit-factory.zip" .)
-      - name: Upload release asset
+      - name: Compute version
+        id: semver
+        if: steps.guard.outputs.skip == 'false'
+        uses: paulhatch/semantic-version@5ae1354e589c5a67345fb2c6e65b025ff676d7c7 # v6.0.7
+        with:
+          tag_prefix: "v"
+          version_format: "${major}.${minor}.${patch}"
+          bump_each_commit: true
+          major_pattern: "/(?!)/"
+          minor_pattern: "/(?!)/"
+          search_commit_body: false
+      - name: Package
+        id: package
+        if: steps.guard.outputs.skip == 'false'
         env:
-          GH_TOKEN: ${{ github.token }}
+          V: ${{ steps.semver.outputs.version }}
+        run: |
+          set -euo pipefail
+          bash .github/scripts/version.sh validate "$V"
+          bash .github/scripts/package.sh "$V" "$ZIP"
+          packaged=$(bash .github/scripts/version.sh packaged "$ZIP")
+          if [[ "$packaged" != "$V" ]]; then
+            echo "::error::Packaged manifest version $packaged does not match $V."
+            exit 1
+          fi
+          echo "version=$V" >>"$GITHUB_OUTPUT"
+      - name: Publish to dev
+        if: steps.guard.outputs.skip == 'false'
+        env:
+          V: ${{ steps.package.outputs.version }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          notes="$RUNNER_TEMP/dev-notes.md"
+          cat >"$notes" <<EOF
+          Development build \`$V\` of commit \`$C\` ([run]($RUN_URL)).
+
+          Install: \`specify extension add speckit-factory --from $DEV_URL\`
+
+          Promote this pre-release to a full release to publish it as the next minor version.
+
+          <!-- dev-commit: $C -->
+          <!-- dev-version: $V -->
+          EOF
+          title="Development build $V"
+          if ! gh release view dev >/dev/null 2>&1; then
+            gh release create dev "$ZIP" --prerelease --latest=false --target "$C" \
+              --title "$title" --notes-file "$notes"
+            exit 0
+          fi
+          asset_id() {
+            gh api "repos/$REPO/releases/tags/dev" --jq ".assets[] | select(.name == \"$1\") | .id"
+          }
+          stale=$(asset_id speckit-factory.zip.next)
+          if [[ -n "$stale" ]]; then gh api -X DELETE "repos/$REPO/releases/assets/$stale"; fi
+          next="$RUNNER_TEMP/next/speckit-factory.zip.next"
+          mkdir -p "$(dirname "$next")"
+          cp "$ZIP" "$next"
+          gh release upload dev "$next"
+          old=$(asset_id speckit-factory.zip)
+          new=$(asset_id speckit-factory.zip.next)
+          if [[ -n "$old" ]]; then gh api -X DELETE "repos/$REPO/releases/assets/$old"; fi
+          gh api -X PATCH "repos/$REPO/releases/assets/$new" -f name=speckit-factory.zip >/dev/null
+          gh api -X PATCH "repos/$REPO/git/refs/tags/dev" -f sha="$C" -F force=true >/dev/null
+          gh release edit dev --prerelease --latest=false --title "$title" --notes-file "$notes"
+      - name: Summary
+        if: always()
+        env:
+          SKIP: ${{ steps.guard.outputs.skip }}
+          REASON: ${{ steps.guard.outputs.reason }}
+          V: ${{ steps.package.outputs.version }}
+          STATUS: ${{ job.status }}
+        run: |
+          {
+            echo "## Dev build"
+            echo
+            if [[ "$SKIP" == "true" ]]; then
+              echo "Skipped: $REASON"
+            elif [[ "$STATUS" == "success" ]]; then
+              echo "- Kind: dev"
+              echo "- Version: \`$V\`"
+              echo "- Commit: \`$C\`"
+              echo "- Package: $DEV_URL"
+            else
+              echo "Failed for commit \`$C\`; no dev package was published. See the failed step above."
+            fi
+          } >>"$GITHUB_STEP_SUMMARY"
+
+  release:
+    if: github.event_name == 'release' && github.event.release.tag_name == 'dev'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: speckit-factory-release
+      cancel-in-progress: false
+    env:
+      C: ${{ github.sha }}
+      GH_TOKEN: ${{ github.token }}
+      ZIP: ${{ runner.temp }}/speckit-factory.zip
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Refuse already released commits
+        run: |
+          tag=$(git tag --points-at "$C" --list 'v[0-9]*.[0-9]*.[0-9]*' | head -n 1)
+          if [[ -n "$tag" ]]; then
+            echo "::error::Commit $C is already released as $tag; nothing was tagged or published."
+            exit 1
+          fi
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.x"
+      - name: Install test dependencies
+        run: pip install -r requirements-dev.txt
+      - name: Run tests
+        run: python -m unittest discover -s tests
+      - name: Require a reachable v tag
+        run: |
+          if ! git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' >/dev/null 2>&1; then
+            echo "::error::No v tag is reachable from $C; create the bootstrap tag v0.0.0 on main."
+            exit 1
+          fi
+      - name: Compute dev version
+        id: semver
+        uses: paulhatch/semantic-version@5ae1354e589c5a67345fb2c6e65b025ff676d7c7 # v6.0.7
+        with:
+          tag_prefix: "v"
+          version_format: "${major}.${minor}.${patch}"
+          bump_each_commit: true
+          major_pattern: "/(?!)/"
+          minor_pattern: "/(?!)/"
+          search_commit_body: false
+      - name: Check promotion and package release
+        id: check
+        env:
+          V: ${{ steps.semver.outputs.version }}
+          ASSETS: ${{ toJSON(github.event.release.assets.*.name) }}
+          BODY: ${{ github.event.release.body }}
+        run: |
+          set -euo pipefail
+          die() { echo "::error::$*"; exit 1; }
+          bash .github/scripts/version.sh validate "$V"
+          echo "dev-version=$V" >>"$GITHUB_OUTPUT"
+          jq -e 'index("speckit-factory.zip") != null' <<<"$ASSETS" >/dev/null \
+            || die "The promoted dev release has no speckit-factory.zip package."
+          marked_commit=$(sed -n 's/.*<!-- dev-commit: \([0-9a-f]*\) -->.*/\1/p' <<<"$BODY" | head -n 1)
+          marked_version=$(sed -n 's/.*<!-- dev-version: \([0-9.]*\) -->.*/\1/p' <<<"$BODY" | head -n 1)
+          [[ "$marked_commit" == "$C" ]] \
+            || die "dev was built from ${marked_commit:-an unknown commit}, not $C; wait for the running dev build to finish and promote again."
+          [[ "$marked_version" == "$V" ]] \
+            || die "dev reports version ${marked_version:-unknown}, but $C computes as $V."
+          T=$(bash .github/scripts/version.sh next-minor "$V")
+          echo "version=$T" >>"$GITHUB_OUTPUT"
+          if gh release view "v$T" >/dev/null 2>&1 || [[ -n "$(git ls-remote --tags origin "refs/tags/v$T")" ]]; then
+            die "Release or tag v$T already exists; nothing was tagged or published."
+          fi
+          bash .github/scripts/package.sh "$T" "$ZIP"
+          packaged=$(bash .github/scripts/version.sh packaged "$ZIP")
+          [[ "$packaged" == "$T" ]] || die "Packaged manifest version $packaged does not match release tag v$T."
+      - name: Publish release
+        id: publish
+        env:
+          T: ${{ steps.check.outputs.version }}
+          V: ${{ steps.check.outputs.dev-version }}
+        run: |
+          set -euo pipefail
+          printf 'Release %s, promoted from dev build `%s` of commit `%s`.\n' "$T" "$V" "$C" >"$RUNNER_TEMP/notes.md"
+          gh release create "v$T" "$ZIP" --target "$C" --latest --title "v$T" --notes-file "$RUNNER_TEMP/notes.md"
+          echo "url=$(gh release view "v$T" --json url --jq .url)" >>"$GITHUB_OUTPUT"
+      - name: Restore dev pre-release
+        if: always()
+        run: gh release edit dev --prerelease --latest=false --repo "$GITHUB_REPOSITORY"
+      - name: Summary
+        if: always()
+        env:
+          T: ${{ steps.check.outputs.version }}
+          V: ${{ steps.check.outputs.dev-version }}
+          URL: ${{ steps.publish.outputs.url }}
+          STATUS: ${{ job.status }}
+        run: |
+          {
+            echo "## Release"
+            echo
+            if [[ "$STATUS" == "success" ]]; then
+              echo "- Kind: release"
+              echo "- Version: \`$T\` (promoted dev build \`$V\`)"
+              echo "- Commit: \`$C\`"
+              echo "- Release: $URL"
+            else
+              echo "Release of commit \`$C\` failed; nothing was tagged or published. See the failed step above."
+            fi
+            echo
+            echo "\`dev\` was restored as a pre-release."
+          } >>"$GITHUB_STEP_SUMMARY"
+
+  ignored-release:
+    if: github.event_name == 'release' && github.event.release.tag_name != 'dev'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Explain
+        env:
           TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload "$TAG" "$RUNNER_TEMP/speckit-factory.zip" --clobber
+        run: |
+          message="Release $TAG was not packaged: releases are created by promoting the dev pre-release."
+          echo "::notice::$message"
+          echo "$message" >>"$GITHUB_STEP_SUMMARY"

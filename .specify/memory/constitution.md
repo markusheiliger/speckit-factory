@@ -1,13 +1,15 @@
 <!--
 Sync Impact Report
-- Version change: template (unversioned) → 1.0.0
-- Modified principles: template placeholders replaced by:
-  I. Spec-Driven Development; II. Extension Over Modification; III. Reuse Before Reinvention;
-  IV. Deterministic and Recoverable Execution; V. Portability and Isolation;
-  VI. Quality by Design; VII. Compatibility and Versioning; VIII. Simplicity and Maintainability
-- Added sections: Project Mission; Architecture and Distribution;
-  Development Workflow and Quality Gates; Governance (populated)
-- Removed sections: none (template expanded from five to eight principles)
+- Version change: 1.0.0 → 1.1.0 (MINOR: materially expanded versioning guidance)
+- Modified principles:
+  VII. Compatibility and Versioning: release tags now correspond to the packaged manifest
+  version; the repository manifest MAY carry a 0.0.0 placeholder when versions are derived
+  from v tags at build time.
+- Modified sections: Architecture and Distribution, item 4 (Release artifacts): the
+  build-time version is written into the packaged manifest, and release automation verifies
+  the packaged manifest version against the tag before publishing.
+- Added sections: none
+- Removed sections: none
 - Dependent templates: not modified (they read the constitution at runtime)
 - Follow-up TODOs: none
 -->
@@ -114,7 +116,11 @@ plus consumer-project validation catch them before release.
 - Breaking changes MUST be explicit, justified, documented and accompanied by migration guidance.
 - Supported Spec Kit versions and external dependencies MUST be declared accurately in the
   extension manifest.
-- Release tags MUST correspond to the extension manifest version (`v` followed by the version).
+- Release tags MUST correspond to the version in the packaged extension manifest (`v` followed by
+  the version).
+- When versions are derived from `v` tags at build time, the repository's extension manifest MAY
+  carry a placeholder version (`0.0.0`); every published package MUST carry its real version in
+  its packaged manifest.
 - Published packages MUST contain all required runtime resources and license information and MUST
   exclude development-only artifacts.
 
@@ -147,8 +153,9 @@ The project distinguishes four environments, which MUST NOT be conflated:
    require any file from the development environment, and extension behavior MUST respect their
    existing content.
 4. **Release artifacts**: packages produced by automated release workflows from the extension
-   source plus declared packaging resources (such as `LICENSE`). Release automation MUST verify
-   that the release tag matches the manifest version before publishing.
+   source plus declared packaging resources (such as `LICENSE`), with the build-time version
+   written into the packaged manifest when versions are derived from tags. Release automation MUST
+   verify that the packaged manifest version matches the release tag before publishing.
 
 Every runtime resource that Spec Kit discovers through the manifest (such as commands) MUST be
 registered in the manifest, and every resource the manifest registers or references MUST exist in
@@ -191,4 +198,4 @@ Quality gates:
 - Compliance MUST be checked during planning and review; unresolved violations block
   implementation or merge.
 
-**Version**: 1.0.0 | **Ratified**: 2026-12-15 | **Last Amended**: 2026-12-15
+**Version**: 1.1.0 | **Ratified**: 2026-12-15 | **Last Amended**: 2026-12-15
