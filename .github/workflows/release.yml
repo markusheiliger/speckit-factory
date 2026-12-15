@@ -21,13 +21,18 @@ jobs:
         env:
           TAG: ${{ github.event.release.tag_name }}
         run: |
-          version=$(sed -n 's/^  version: "\(.*\)"$/\1/p' extension.yml)
+          version=$(sed -n 's/^  version: "\(.*\)"$/\1/p' src/speckit-factory/extension.yml)
           if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || "$TAG" != "v$version" ]]; then
             echo "Release tag must be v followed by the extension.yml version (X.Y.Z)." >&2
             exit 1
           fi
       - name: Package extension
-        run: zip -r "$RUNNER_TEMP/speckit-factory.zip" extension.yml commands README.md LICENSE
+        run: |
+          package="$RUNNER_TEMP/speckit-factory"
+          mkdir -p "$package"
+          cp -R src/speckit-factory/. "$package/"
+          cp LICENSE "$package/LICENSE"
+          (cd "$package" && zip -r "$RUNNER_TEMP/speckit-factory.zip" .)
       - name: Upload release asset
         env:
           GH_TOKEN: ${{ github.token }}

@@ -16,15 +16,14 @@ In GitHub Copilot's skills layout, invoke `/speckit-speckit-factory-hello` in ch
 For local development, install from a checkout instead:
 
 ```sh
-specify extension add --dev /absolute/path/to/speckit-factory
+specify extension add --dev /absolute/path/to/speckit-factory/src/speckit-factory
 ```
 
-## Layout
+## Repository layout
 
-- `extension.yml`: extension metadata and command registrations.
-- `commands/`: extension command templates.
+- `src/speckit-factory/`: extension manifest, command templates, and extension documentation.
+- `tests/`: focused checks for the extension scaffold.
+- `docs/`: development and release guidance.
 - `.github/workflows/`: GitHub Actions automation.
 
-## Release
-
-Update the version in `extension.yml`, then create and publish a GitHub release with a matching tag (for example, version `0.1.0` and tag `v0.1.0`). The release workflow packages the manifest, commands, README, and license into `speckit-factory.zip` and uploads it to that release. Wait for the workflow to finish before installing the asset. The workflow requires releases whose assets can be modified after publication.
+See [`docs/README.md`](docs/README.md) for development and release instructions.
