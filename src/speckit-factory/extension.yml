@@ -1,0 +1,23 @@
+schema_version: "1.0"
+
+extension:
+  id: "speckit-factory"
+  name: "Spec Kit Factory"
+  version: "0.1.0"
+  description: "A starting point for custom Spec Kit commands."
+  author: "Markus Heiliger"
+  repository: "https://github.com/markusheiliger/speckit-factory"
+  license: "MIT"
+
+requires:
+  speckit_version: ">=0.1.0"
+
+provides:
+  commands:
+    - name: "speckit.speckit-factory.hello"
+      file: "commands/hello.md"
+      description: "Confirm the extension is available."
+
+tags:
+  - "utility"
+  - "template"
