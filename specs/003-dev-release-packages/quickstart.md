@@ -106,6 +106,6 @@ Bootstrap tag `v0.0.0` was created on `a978a73`, followed by commits `b3ec8da`, 
 | Re-run of an older run (§3, FR-003) | ✅ Re-running the `b7e52e6` run succeeded with the "newer commit" notice, and `dev` was unchanged. | Run 49675443896, attempt 2 |
 | Promotion (§4, SC-003, SC-004) | ✅ Release `v0.1.0` is latest, its tag points to `cb59c3c`, its package is stamped and installs as `0.1.0`, and `dev` was restored as a pre-release. The release job took 14 s. | [v0.1.0](https://github.com/markusheiliger/speckit-factory/releases/tag/v0.1.0), run 49676102432 |
 | Re-run of a tagged commit (§3, FR-003) | ✅ Re-running the `cb59c3c` dev build succeeded with "already released as v0.1.0", and `dev` was unchanged. | Run 49675742303, attempt 2 |
-| Next push builds `0.1.1` (§4 step 3) | Not run yet; it happens on the next push to `main`. | — |
+| Next push builds `0.1.1` (§4 step 3) | ✅ Pushing `92ee806` after the release produced `dev` "Development build 0.1.1", still a pre-release with one package; `v0.1.0` stayed latest. | [Run 49676473637](https://github.com/markusheiliger/speckit-factory/actions/runs/49676473637) |
 | Duplicate release (§4 step 4), ignored release (§5), rapid pushes (§3) | Not run (the maintainer did not approve them in this session). | — |
-| Tag move across workflow changes (R7) | Not exercised yet. The first build created `dev`, so the force-move path runs on the next dev build. | — |
+| Tag move across workflow changes (R7) | ✅ The workflow token force-moved `dev` from `cb59c3c` to `92ee806`. No GitHub App token fallback is needed. | Run 49676473637 |
