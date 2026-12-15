@@ -25,7 +25,7 @@ jobs:
       C: ${{ github.sha }}
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
-      ZIP: dist/speckit-factory.zip
+      PACKAGE: dist/speckit-factory.zip
       DEV_URL: https://github.com/${{ github.repository }}/releases/download/dev/speckit-factory.zip
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -84,8 +84,8 @@ jobs:
         run: |
           set -euo pipefail
           bash .github/scripts/version.sh validate "$V"
-          bash .github/scripts/package.sh "$V" "$ZIP"
-          packaged=$(bash .github/scripts/version.sh packaged "$ZIP")
+          bash .github/scripts/package.sh "$V" "$PACKAGE"
+          packaged=$(bash .github/scripts/version.sh packaged "$PACKAGE")
           if [[ "$packaged" != "$V" ]]; then
             echo "::error::Packaged manifest version $packaged does not match $V."
             exit 1
@@ -111,7 +111,7 @@ jobs:
           EOF
           title="Development build $V"
           if ! gh release view dev >/dev/null 2>&1; then
-            gh release create dev "$ZIP" --prerelease --latest=false --target "$C" \
+            gh release create dev "$PACKAGE" --prerelease --latest=false --target "$C" \
               --title "$title" --notes-file "$notes"
             exit 0
           fi
@@ -122,7 +122,7 @@ jobs:
           if [[ -n "$stale" ]]; then gh api -X DELETE "repos/$REPO/releases/assets/$stale"; fi
           next="$RUNNER_TEMP/next/speckit-factory.zip.next"
           mkdir -p "$(dirname "$next")"
-          cp "$ZIP" "$next"
+          cp "$PACKAGE" "$next"
           gh release upload dev "$next"
           old=$(asset_id speckit-factory.zip)
           new=$(asset_id speckit-factory.zip.next)
@@ -164,7 +164,7 @@ jobs:
     env:
       C: ${{ github.sha }}
       GH_TOKEN: ${{ github.token }}
-      ZIP: dist/speckit-factory.zip
+      PACKAGE: dist/speckit-factory.zip
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -224,8 +224,8 @@ jobs:
           if gh release view "v$T" >/dev/null 2>&1 || [[ -n "$(git ls-remote --tags origin "refs/tags/v$T")" ]]; then
             die "Release or tag v$T already exists; nothing was tagged or published."
           fi
-          bash .github/scripts/package.sh "$T" "$ZIP"
-          packaged=$(bash .github/scripts/version.sh packaged "$ZIP")
+          bash .github/scripts/package.sh "$T" "$PACKAGE"
+          packaged=$(bash .github/scripts/version.sh packaged "$PACKAGE")
           [[ "$packaged" == "$T" ]] || die "Packaged manifest version $packaged does not match release tag v$T."
       - name: Publish release
         id: publish
@@ -235,7 +235,7 @@ jobs:
         run: |
           set -euo pipefail
           printf 'Release %s, promoted from dev build `%s` of commit `%s`.\n' "$T" "$V" "$C" >"$RUNNER_TEMP/notes.md"
-          gh release create "v$T" "$ZIP" --target "$C" --latest --title "v$T" --notes-file "$RUNNER_TEMP/notes.md"
+          gh release create "v$T" "$PACKAGE" --target "$C" --latest --title "v$T" --notes-file "$RUNNER_TEMP/notes.md"
           echo "url=$(gh release view "v$T" --json url --jq .url)" >>"$GITHUB_OUTPUT"
       - name: Restore dev pre-release
         if: always()

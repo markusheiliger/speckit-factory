@@ -1,3 +1,4 @@
+import os
 import shutil
 import subprocess
 import tempfile
@@ -74,8 +75,15 @@ class PackageScriptTests(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def package(self, version):
-        return run("package.sh", version, "out.zip", cwd=self.repo)
+    def package(self, version, env=None):
+        return subprocess.run([BASH, ".github/scripts/package.sh", version, "out.zip"], cwd=self.repo,
+                              capture_output=True, text=True, env=env)
+
+    def test_inherited_zip_option_variables_are_ignored(self):
+        env = dict(os.environ, ZIP="dist/speckit-factory.zip", ZIPOPT="-x")
+        result = self.package("0.0.4", env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue((self.repo / "out.zip").is_file())
 
     def test_package_contains_extension_and_license_with_stamped_version(self):
         before = self.manifest.read_bytes()

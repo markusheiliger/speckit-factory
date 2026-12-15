@@ -33,5 +33,6 @@ mkdir -p "$(dirname "$output")"
 output_dir=$(cd "$(dirname "$output")" && pwd)
 output_path="$output_dir/$(basename "$output")"
 rm -f "$output_path"
-(cd "$stage" && zip -qr "$output_path" .)
+# Info-ZIP reads default options from ZIP and ZIPOPT; never inherit them.
+(cd "$stage" && env -u ZIP -u ZIPOPT zip -qr "$output_path" .)
 echo "Packaged speckit-factory $version into $output_path"

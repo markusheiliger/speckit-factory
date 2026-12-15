@@ -27,7 +27,8 @@ case "$1" in
     ;;
   packaged)
     [[ -f "$2" ]] || fail "package '$2' not found"
-    version=$(unzip -p "$2" extension.yml | sed -n 's/^  version: "\([^"]*\)"\r\{0,1\}$/\1/p')
+    # Info-ZIP reads default options from UNZIP and UNZIPOPT; never inherit them.
+    version=$(env -u UNZIP -u UNZIPOPT unzip -p "$2" extension.yml | sed -n 's/^  version: "\([^"]*\)"\r\{0,1\}$/\1/p')
     [[ -n "$version" ]] || fail "no extension version found in $2"
     echo "$version"
     ;;
