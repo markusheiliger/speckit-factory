@@ -2,6 +2,8 @@
 
 ## Develop
 
+See the [agent guidance](../AGENTS.md) for how to verify Spec Kit internals against upstream.
+
 Add command templates to `src/speckit-factory/commands/` and register each one under `provides.commands` in `src/speckit-factory/extension.yml`. Keep command names in the `speckit.speckit-factory.*` namespace. Hooks go under the top-level `hooks:` key and reference a registered command. Helper scripts live in `src/speckit-factory/scripts/` and are referenced from a command's `scripts` frontmatter, which Spec Kit rewrites to the installed location.
 
 Install the extension from a local checkout in an initialized Spec Kit project:
