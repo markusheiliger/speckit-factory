@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-15
 
-**Status**: Draft
+**Status**: Completed
 
 **Input**: User description: "Add a Spec Kit Factory pre-specification command that uses UTC for timestamp-based spec directory prefixes and sets `SPECIFY_FEATURE_DIRECTORY` by referring to the host project's original Spec Kit specify skill rather than copying its directory-construction instructions."
 
