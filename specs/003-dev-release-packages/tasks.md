@@ -306,7 +306,7 @@ needs approval (Phase 5).
   3. push `main`.
 
   Never do this automatically.
-- [ ] T031 Run the live validation in quickstart §2–§5 against `markusheiliger/speckit-factory`:
+- [X] T031 Run the live validation in quickstart §2–§5 against `markusheiliger/speckit-factory`:
   1. The first dev build is `0.0.n`. This confirms the research R1 arithmetic and the R7 tag move;
      stop and amend the plan if either fails.
   2. The package installs in a consumer project within 5 minutes (SC-002).

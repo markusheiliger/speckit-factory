@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "src" / "speckit-factory" / "scripts" / "timestamp.py"
+SCRIPT = ROOT / "src" / "factory" / "scripts" / "timestamp.py"
 
 _spec = importlib.util.spec_from_file_location("timestamp", SCRIPT)
 timestamp = importlib.util.module_from_spec(_spec)

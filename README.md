@@ -1,33 +1,90 @@
 # Spec Kit Factory
 
-A custom [Spec Kit extension](https://github.com/github/spec-kit/blob/main/docs/extensions/developing.md). Its `graduate` command drives an existing feature specification through Clarify, Plan, Tasks and Analyze to a ready-to-implement state; see [`src/speckit-factory/README.md`](src/speckit-factory/README.md#graduate). A `before_specify` hook makes timestamp-based spec directory prefixes use UTC instead of local time; see [`src/speckit-factory/README.md`](src/speckit-factory/README.md#timestamp).
+A custom [Spec Kit extension](https://github.com/github/spec-kit/blob/main/docs/extensions/developing.md)
+with ID `factory`. In Copilot's skills layout, use [`/speckit-factory-graduate`](src/factory/README.md#graduate)
+to prepare an existing specification for implementation,
+[`/speckit-factory-status`](src/factory/README.md#spec-status-lifecycle) to report plan and task
+freshness, and [`/speckit-factory-timestamp`](src/factory/README.md#timestamp) for UTC spec directory prefixes.
+Timestamp also runs automatically before native `/speckit-specify`; Graduate does not support layouts
+without Copilot skills.
 
 ## Install in a Spec Kit project
 
-Install the [Spec Kit CLI](https://github.com/github/spec-kit#installation) and initialize your project with an AI integration. From the project root, install a published release (replace `v0.1.0` with the desired release tag):
+Install [Spec Kit CLI](https://github.com/github/spec-kit#installation) 1.4.8 or later and initialize
+the project with an integration. For the chat skills, select Copilot with
+`--integration-options="--skills"`. Install directly from a release ZIP, not a catalog.
+
+### Fresh install
+
+1. Run `specify extension list --json`. If `factory` is already installed, use the upgrade steps
+   below. For an old `speckit-factory` dev copy, use the
+   [one-time dev reinstall](src/factory/README.md#replace-an-old-dev-install).
+2. In Copilot, check the visible skill names and project destinations:
+   `.github/skills/speckit-factory-graduate`, `.github/skills/speckit-factory-timestamp`, and
+   `.github/skills/speckit-factory-status`.
+   Check for files as well as directories, including hidden entries. Look for leftovers under
+   `.specify/extensions/factory/` and Factory hook entries in `.specify/extensions.yml`.
+   If a name is taken, a destination is occupied, or you cannot verify that add would preserve
+   existing content, stop before running it. Resolve the conflict with the owner or use another
+   project. Do not remove or overwrite another skill.
+3. Use a trusted, versioned `speckit-factory.zip`. Inspect its `extension.yml` for ID `factory`
+   and the version that matches the release tag. Keep the project unchanged while running the
+   install. Replace `vX.Y.Z` with the chosen tag:
 
 ```sh
-specify extension add speckit-factory --from https://github.com/markusheiliger/speckit-factory/releases/download/v0.1.0/speckit-factory.zip
-specify extension list
+release_url="https://github.com/markusheiliger/speckit-factory/releases/download/vX.Y.Z/speckit-factory.zip"
+specify extension add --from "$release_url"
+specify extension list --json
 ```
 
-In GitHub Copilot's skills layout, invoke `/speckit-speckit-factory-graduate` in chat. Graduate supports only Copilot with skills. The timestamp hook runs automatically before `/speckit-specify` with any integration. This extension is installed directly from the release, not from a catalog.
+### Upgrade an existing `factory` install
 
-To try unreleased changes, install the latest development package, which every push to `main` rebuilds:
+Inspect the same names and destinations and the four retiring `speckit-factory-status-*`
+skills. Compare the affected Factory outputs and extension configuration to a known-clean
+installation of the prior package. A Factory
+ownership marker does not establish that the files inside are unmodified. Stop before force-add
+if it would overwrite a separate skill, user-added or edited files, or reset customized
+configuration or hook state, or if you cannot establish what it will replace.
+
+Record the prior version, priority and settings from `specify extension list --json` and the
+extension configuration. Back up the prior package, affected files, registry, configuration and
+hooks. With no concurrent project changes, use the verified newer versioned URL as `release_url`
+and the recorded priority as `prior_priority`:
 
 ```sh
-specify extension add speckit-factory --from https://github.com/markusheiliger/speckit-factory/releases/download/dev/speckit-factory.zip
+specify extension add --from "$release_url" --force --priority "$prior_priority"
+specify extension list --json
 ```
 
-For local development, install from a checkout instead:
+### Verify the result
+
+Confirm `factory` is listed as **Spec Kit Factory** with the intended version. In the Copilot
+skills layout, check that each skill appears once, all three generated `SKILL.md` files exist, and
+Graduate has `workflows/graduate.yml` under its skill directory. Confirm `.specify/extensions.yml`
+has the enabled `before_specify` hook for `speckit.factory.timestamp`. All seven lifecycle
+after-hooks and the Plan/Tasks pre-hooks should target `speckit.factory.status`, and the four
+retired status skills should no longer be registered. Unrelated skills and user-owned files
+should be unchanged. See [status migration and evidence limits](src/factory/README.md#spec-status-lifecycle).
+
+Spec Kit can skip a conflicting skill but still install other skills and hooks. Cancellation can
+also return success. Don't use the exit code alone. Force-add removes the prior installation
+first and is not transactional; if an upgrade fails or produces incomplete output, stop and
+recover from the backup rather than retrying blindly.
+
+### Development builds
+
+For a fresh install of the rolling build, follow the same checks and use the
+[dev ZIP](https://github.com/markusheiliger/speckit-factory/releases/download/dev/speckit-factory.zip).
+Use verified versioned release URLs for upgrades. For local development, after confirming the
+destinations are clear, install from a checkout:
 
 ```sh
-specify extension add --dev /absolute/path/to/speckit-factory/src/speckit-factory
+specify extension add --dev /absolute/path/to/speckit-factory/src/factory
 ```
 
 ## Repository layout
 
-- `src/speckit-factory/`: extension manifest, command templates, and extension documentation.
+- `src/factory/`: extension manifest, command templates, and extension documentation.
 - `tests/`: extension, workflow and installation checks, including the test-only fixture dispatcher.
 - `docs/`: development and release guidance.
 - `.github/workflows/`: GitHub Actions automation.

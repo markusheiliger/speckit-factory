@@ -19,7 +19,7 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-WORKFLOW = ROOT / "src" / "speckit-factory" / "workflows" / "graduate.yml"
+WORKFLOW = ROOT / "src" / "factory" / "workflows" / "graduate.yml"
 DISPATCHER = Path(__file__).resolve().parent / "graduate_dispatch.py"
 SPECKIT_MINIMUM = (1, 4, 8)
 
@@ -44,12 +44,12 @@ def launcher(key: str, shell: str) -> str:
 
 def _stub(steps, shell):
     for index, step in enumerate(steps or []):
-        if "command" in step:
+        if "GRADUATE_PHASE" in step.get("env", {}):
             steps[index] = {
                 "id": step["id"],
                 "type": "shell",
                 "run": launcher(step["id"], shell),
-                "env": {"GRADUATE_ARGS": step.get("input", {}).get("args", "")},
+                "env": {"GRADUATE_ARGS": step["env"]["GRADUATE_ARGS"]},
             }
         else:
             for key in ("steps", "then", "else"):

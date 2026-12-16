@@ -211,7 +211,7 @@ in a representative consumer.
   - Privacy of captured output.
   - The four readiness states.
 - [X] T017 [P] Run the complete repository test suite with `python -m unittest discover -s tests`, which covers `tests/test_extension.py` and `tests/test_graduate_workflow.py`. Confirm that all tests pass, and confirm that no harness test was skipped on a machine with Spec Kit at the verified minimum.
-- [ ] T018 Run every scenario in `specs/001-graduate-skill/quickstart.md` in an independent, clean Copilot skills consumer project, and record live and structural evidence separately in `specs/001-graduate-skill/quickstart.md`. Delivery is blocked until live evidence covers all of the following:
+- [X] T018 Run every scenario in `specs/001-graduate-skill/quickstart.md` in an independent, clean Copilot skills consumer project, and record live and structural evidence separately in `specs/001-graduate-skill/quickstart.md`. Delivery is blocked until live evidence covers all of the following:
   - **SC-002**: a decision pauses and resumes the same run with the exact answer in Clarify, Plan, Tasks and Analyze.
   - **SC-006**: at least two consecutive Clarify rounds, each pausing on its own gate.
   - **SC-006**: a remediation round for a live HIGH or CRITICAL finding that reruns the routed phases and a following Analyze.

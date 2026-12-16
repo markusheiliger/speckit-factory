@@ -30,12 +30,13 @@ it. Never fall back to another workflow location.
    skills (`specify integration install copilot --integration-options="--skills"`).
 2. **Workflow resource**: the workflow is the file `workflows/graduate.yml` inside this skill's own
    folder, next to this `SKILL.md`. In a standard project that is
-   `.github/skills/speckit-speckit-factory-graduate/workflows/graduate.yml`. Resolve its absolute
+   `.github/skills/speckit-factory-graduate/workflows/graduate.yml`. Resolve its absolute
    path from this skill's location, not from the current working directory. Never use a copy under
    `.specify/`. If the file is missing, report that the extension must be reinstalled or the skill
-   regenerated (`specify extension add speckit-factory ...`).
+   regenerated using the documented Factory install checks. The workflow's sibling `phase.py`
+   must also exist.
 3. **CLIs**: require `specify` on PATH, and Copilot CLI (`copilot --version`) because workflow steps
-   run through it.
+   run through it. Require `python3 --version` for the bundled phase launcher.
 4. **Feature**: run `.specify/scripts/powershell/check-prerequisites.ps1 -Json -PathsOnly` (or
    `.specify/scripts/bash/check-prerequisites.sh --json --paths-only`) from the repository root. Use
    its `FEATURE_DIR`, made relative to the repository root, and require `FEATURE_DIR/spec.md` to
@@ -127,6 +128,25 @@ holds each phase's JSON outcome:
 
 Also report the `medium` and `low` counts as non-blocking, the feature artifacts produced (`spec.md`,
 `plan.md`, `tasks.md`), and the Analyze `report`.
+
+After the workflow has completed successfully and you have established its final readiness
+outcome, invoke `/speckit-factory-status` with the following explicit context, using the
+resolved feature directory from preflight:
+
+```text
+Invocation mode: graduate-finalization
+Command outcome: completed
+Readiness outcome: <ready|not ready (findings)|not ready (clarification)|unknown>
+Resolved feature directory: "<absolute path>"
+```
+
+Pass `ready` only for the final ready result; use the corresponding not-ready value for successful
+not-ready outcomes, and use `unknown` when the completed run's result cannot be read or parsed. The
+status command reads `tasks.md` itself before setting Ready. Do not invoke finalization
+from an intermediate Analyze step or when the workflow failed or was aborted. Run it after workflow
+completion, outside all captured native command outputs. Each captured native command response
+must remain exactly one valid JSON object; do not append hook prose to or otherwise alter those
+responses. Report the final status result with the Graduate outcome.
 
 ## 6. Failed or aborted: report the blocker
 

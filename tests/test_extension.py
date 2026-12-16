@@ -8,7 +8,7 @@ from graduate_harness import load_workflow, walk_steps
 
 
 ROOT = Path(__file__).resolve().parents[1]
-EXTENSION = ROOT / "src" / "speckit-factory"
+EXTENSION = ROOT / "src" / "factory"
 POOLS = {"clarify": 5, "fix_spec": 5, "plan": 6, "tasks": 6, "analyze": 6}
 
 
@@ -23,10 +23,14 @@ def steps_by_id(steps):
 class ExtensionScaffoldTests(unittest.TestCase):
     def test_manifest_registers_existing_namespaced_commands(self):
         data = manifest()
-        extension_id = data["extension"]["id"]
-        self.assertRegex(extension_id, r"^[a-z][a-z0-9-]*$")
-        for command in data["provides"]["commands"]:
-            self.assertRegex(command["name"], rf"^speckit\.{re.escape(extension_id)}\.[a-z][a-z0-9-]*$")
+        self.assertEqual(data["extension"]["id"], "factory")
+        self.assertEqual(data["extension"]["name"], "Spec Kit Factory")
+        commands = data["provides"]["commands"]
+        self.assertCountEqual([command["name"] for command in commands],
+                              ["speckit.factory.graduate", "speckit.factory.timestamp",
+                               "speckit.factory.status"])
+        for command in commands:
+            self.assertFalse(command.get("aliases"))
             self.assertTrue((EXTENSION / command["file"]).is_file())
             for resource in command.get("resources", []):
                 self.assertTrue((EXTENSION / resource).is_file(), resource)
@@ -183,9 +187,9 @@ class GraduateManifestTests(unittest.TestCase):
 
     def test_graduate_skill_bundles_its_workflow_and_dependencies(self):
         data = manifest()
-        graduate = next(c for c in data["provides"]["commands"] if c["name"] == "speckit.speckit-factory.graduate")
+        graduate = next(c for c in data["provides"]["commands"] if c["name"] == "speckit.factory.graduate")
         self.assertEqual(graduate["file"], "commands/graduate.md")
-        self.assertEqual(graduate["resources"], ["workflows/graduate.yml"])
+        self.assertEqual(graduate["resources"], ["workflows/graduate.yml", "workflows/phase.py"])
         self.assertEqual(set(data["requires"]["commands"]),
                          {"speckit.clarify", "speckit.plan", "speckit.tasks", "speckit.analyze"})
         self.assertIn({"name": "copilot", "required": True}, data["requires"]["tools"])
@@ -230,17 +234,17 @@ class GraduateWorkflowStructureTests(unittest.TestCase):
         self.assertEqual([s["id"] for s in validate["else"]], ["analyze_invalid"])
         self.assertTrue(validate["else"][0]["run"].endswith("&& exit 1"))
 
-    def test_shell_steps_only_echo_and_exit(self):
+    def test_non_phase_shell_steps_only_echo_and_exit(self):
         for step in walk_steps(self.workflow["steps"]):
-            if step.get("type") == "shell":
+            if step.get("type") == "shell" and "GRADUATE_PHASE" not in step.get("env", {}):
                 for part in step["run"].split("&&"):
                     self.assertRegex(part.strip(), r"^(echo [^\"'|<>%$`^&]*|exit 1)$", step["id"])
 
-    def test_native_commands_are_captured(self):
-        commands = [s for s in walk_steps(self.workflow["steps"]) if "command" in s]
-        self.assertEqual({s["command"] for s in commands},
-                         {"speckit.clarify", "speckit.plan", "speckit.tasks", "speckit.analyze"})
-        self.assertTrue(all(s["capture"] is True for s in commands))
+    def test_native_phases_use_the_bundled_launcher(self):
+        commands = [s for s in walk_steps(self.workflow["steps"]) if "GRADUATE_PHASE" in s.get("env", {})]
+        self.assertEqual({s["env"]["GRADUATE_PHASE"] for s in commands},
+                         {"clarify", "plan", "tasks", "analyze"})
+        self.assertTrue(all(s["type"] == "shell" and "phase.py" in s["run"] for s in commands))
 
 
 class GraduateGatePoolTests(unittest.TestCase):
@@ -276,9 +280,9 @@ class GraduateGatePoolTests(unittest.TestCase):
         continuations = {"clarify_apply": "clarify", "fix_spec_apply": "fix_spec", "plan_continue": "plan",
                          "tasks_continue": "tasks", "analyze_continue": "analyze"}
         for step in walk_steps(self.workflow["steps"]):
-            if "command" not in step:
+            if "GRADUATE_PHASE" not in step.get("env", {}):
                 continue
-            used = set(re.findall(r"inputs\.(\w+)_answers", step["input"]["args"]))
+            used = set(re.findall(r"inputs\.(\w+)_answers", step["env"]["GRADUATE_ARGS"]))
             expected = {continuations[step["id"]]} if step["id"] in continuations else set()
             self.assertEqual(used, expected, step["id"])
 
@@ -314,10 +318,10 @@ class TimestampManifestTests(unittest.TestCase):
     def test_hook_runs_the_registered_command_automatically_before_specify(self):
         data = manifest()
         self.assertEqual(data["extension"]["version"], "0.0.0")
-        command = next(c for c in data["provides"]["commands"] if c["name"] == "speckit.speckit-factory.timestamp")
+        command = next(c for c in data["provides"]["commands"] if c["name"] == "speckit.factory.timestamp")
         self.assertEqual(command["file"], "commands/timestamp.md")
         hook = data["hooks"]["before_specify"]
-        self.assertEqual(hook["command"], "speckit.speckit-factory.timestamp")
+        self.assertEqual(hook["command"], "speckit.factory.timestamp")
         self.assertIs(hook["optional"], False)
 
     def test_command_runs_the_bundled_helper_as_python_script(self):

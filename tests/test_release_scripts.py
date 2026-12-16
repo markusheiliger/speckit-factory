@@ -6,6 +6,8 @@ import unittest
 import zipfile
 from pathlib import Path
 
+import yaml
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / ".github" / "scripts"
@@ -67,10 +69,11 @@ class PackageScriptTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.repo = Path(self._tmp.name)
-        shutil.copytree(ROOT / "src" / "speckit-factory", self.repo / "src" / "speckit-factory")
+        shutil.copytree(ROOT / "src" / "factory", self.repo / "src" / "factory",
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         shutil.copytree(SCRIPTS, self.repo / ".github" / "scripts")
         shutil.copy(ROOT / "LICENSE", self.repo / "LICENSE")
-        self.manifest = self.repo / "src" / "speckit-factory" / "extension.yml"
+        self.manifest = self.repo / "src" / "factory" / "extension.yml"
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -87,18 +90,23 @@ class PackageScriptTests(unittest.TestCase):
 
     def test_package_contains_extension_and_license_with_stamped_version(self):
         before = self.manifest.read_bytes()
+        source = self.repo / "src" / "factory"
+        expected = {p.relative_to(source).as_posix() for p in source.rglob("*") if p.is_file()} | {"LICENSE"}
+        cache = source / "scripts" / "__pycache__"
+        cache.mkdir()
+        (cache / "timestamp.cpython-312.pyc").write_bytes(b"test cache")
+
         result = self.package("0.0.4")
         self.assertEqual(result.returncode, 0, result.stderr)
-
-        source = self.repo / "src" / "speckit-factory"
-        expected = {p.relative_to(source).as_posix() for p in source.rglob("*") if p.is_file()} | {"LICENSE"}
         with zipfile.ZipFile(self.repo / "out.zip") as zf:
             names = {n for n in zf.namelist() if not n.endswith("/")}
+            manifest = yaml.safe_load(zf.read("extension.yml"))
         self.assertEqual(names, expected)
 
         packaged = run("version.sh", "packaged", "out.zip", cwd=self.repo)
         self.assertEqual(packaged.stdout.strip(), "0.0.4", packaged.stderr)
         self.assertEqual(self.manifest.read_bytes(), before)
+        self.assertEqual(manifest["extension"]["id"], "factory")
 
     def test_fails_without_placeholder_line(self):
         text = self.manifest.read_text(encoding="utf-8").replace('  version: "0.0.0"', '  version: "0.3.0"')

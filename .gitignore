@@ -1,2 +1,6 @@
 dist/
 __pycache__/
+.github/skills/speckit-factory-*/
+/.specify/extensions/.registry
+/.specify/extensions/factory/
+/.specify/factory/freshness/

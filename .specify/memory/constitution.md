@@ -1,17 +1,17 @@
 <!--
 Sync Impact Report
-- Version change: 1.0.0 → 1.1.0 (MINOR: materially expanded versioning guidance)
+- Version change: 1.1.0 → 2.0.0 (MAJOR: replaces required identity, namespace and source root)
 - Modified principles:
-  VII. Compatibility and Versioning: release tags now correspond to the packaged manifest
-  version; the repository manifest MAY carry a 0.0.0 placeholder when versions are derived
-  from v tags at build time.
-- Modified sections: Architecture and Distribution, item 4 (Release artifacts): the
-  build-time version is written into the packaged manifest, and release automation verifies
-  the packaged manifest version against the tag before publishing.
+  II. Extension Over Modification: requires the `factory` extension ID and `speckit.factory`
+  command namespace while retaining "Spec Kit Factory" as the display name. This lets Spec Kit
+  generate the public `speckit-factory-` skill prefix through its supported naming rules.
+  V. Portability and Isolation: sets the installable source root to `src/factory/`.
+- Modified sections: Architecture and Distribution, item 2 (Extension source): uses `src/factory/`.
 - Added sections: none
 - Removed sections: none
 - Dependent templates: not modified (they read the constitution at runtime)
-- Follow-up TODOs: none
+- Follow-up: align the existing skill-naming spec and plan with this decision. The implementation
+  and one-time developer reinstall are outside this amendment; preserve user-owned content.
 -->
 
 # Spec Kit Factory Constitution
@@ -44,7 +44,8 @@ discipline it automates, and traceable specifications keep scope and behavior ve
 - The extension MUST use only officially supported Spec Kit extension points, APIs, conventions
   and artifact formats (for example, the `extension.yml` manifest and its `provides` entries).
 - Spec Kit core files and behavior MUST NOT be modified or patched.
-- Extension-owned commands MUST use the `speckit.speckit-factory` namespace.
+- The extension MUST declare `factory` as its ID and `Spec Kit Factory` as its display name.
+- Extension-owned commands MUST use the `speckit.factory` namespace.
 - Extension-provided functionality MUST coexist with native Spec Kit functionality and other
   installed extensions.
 - Installation, upgrade and removal MUST preserve unrelated project content and user-owned
@@ -81,7 +82,7 @@ while explicit contracts and failures let users recover without guesswork.
 
 ### V. Portability and Isolation
 
-- The installable extension MUST be self-contained within `src/speckit-factory/`, apart from
+- The installable extension MUST be self-contained within `src/factory/`, apart from
   explicitly declared dependencies and release packaging resources (such as the root `LICENSE`).
 - Repository-level Spec Kit configuration (`.specify/`), development specifications, tests and
   development tooling MUST remain separate from the distributed extension.
@@ -146,7 +147,7 @@ The project distinguishes four environments, which MUST NOT be conflated:
 1. **Development environment**: this repository, including `.specify/` (Spec Kit configuration and
    this constitution), development specifications, `tests/`, `docs/` and `.github/` automation. It
    is used to build the extension and is never distributed.
-2. **Extension source**: `src/speckit-factory/`, containing the `extension.yml` manifest, command
+2. **Extension source**: `src/factory/`, containing the `extension.yml` manifest, command
    templates and other extension resources. It is the sole source of distributed runtime content
    and MUST be installable on its own (for example, via `specify extension add --dev`).
 3. **Consumer projects**: independent Spec Kit projects that install the extension. They MUST NOT
@@ -198,4 +199,4 @@ Quality gates:
 - Compliance MUST be checked during planning and review; unresolved violations block
   implementation or merge.
 
-**Version**: 1.1.0 | **Ratified**: 2026-12-15 | **Last Amended**: 2026-12-15
+**Version**: 2.0.0 | **Ratified**: 2026-12-15 | **Last Amended**: 2026-12-16

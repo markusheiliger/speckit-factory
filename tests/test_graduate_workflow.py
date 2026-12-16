@@ -9,6 +9,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import yaml
+
 from graduate_harness import DISPATCHER, GraduateRun, launcher, require_speckit
 
 CLARIFY_DONE = {"phase": "clarify", "outcome": "complete"}
@@ -328,7 +330,7 @@ class BlockedPhaseTests(WorkflowTestCase):
 class InstallationTests(unittest.TestCase):
     def test_dev_install_copies_workflow_into_the_skill_folder(self):
         executable = require_speckit(self)
-        source = Path(__file__).resolve().parents[1] / "src" / "speckit-factory"
+        source = Path(__file__).resolve().parents[1] / "src" / "factory"
         env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
         with tempfile.TemporaryDirectory() as tmp:
             for args in (["init", "--here", "--integration", "copilot", "--integration-options=--skills",
@@ -337,11 +339,43 @@ class InstallationTests(unittest.TestCase):
                 proc = subprocess.run([executable, *args], cwd=tmp, env=env, input="", capture_output=True,
                                       text=True, encoding="utf-8", errors="replace", timeout=600)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            skill = Path(tmp) / ".github" / "skills" / "speckit-speckit-factory-graduate"
-            self.assertTrue((skill / "SKILL.md").is_file())
-            self.assertEqual((skill / "workflows" / "graduate.yml").read_bytes(),
+            project = Path(tmp)
+            skills = project / ".github" / "skills"
+            self.assertCountEqual(
+                [path.name for path in skills.iterdir()
+                 if path.name.startswith(("speckit-factory-", "speckit-speckit-factory-"))],
+                [
+                    "speckit-factory-graduate",
+                    "speckit-factory-timestamp",
+                    "speckit-factory-status",
+                ],
+            )
+            graduate = skills / "speckit-factory-graduate"
+            self.assertTrue((graduate / "SKILL.md").is_file())
+            self.assertTrue((graduate / "workflows" / "phase.py").is_file())
+            for name in (
+                "speckit-factory-timestamp",
+                "speckit-factory-status",
+            ):
+                self.assertTrue((skills / name / "SKILL.md").is_file())
+            self.assertEqual((graduate / "workflows" / "graduate.yml").read_bytes(),
                              (source / "workflows" / "graduate.yml").read_bytes())
-            self.assertFalse((Path(tmp) / ".specify" / "workflows" / "speckit-factory-graduate").exists())
+            self.assertFalse((project / ".specify" / "workflows" / "speckit-factory-graduate").exists())
+            registry = yaml.safe_load((project / ".specify" / "extensions.yml").read_text(encoding="utf-8"))
+            expected_hooks = {
+                "before_specify": "speckit.factory.timestamp",
+                **dict.fromkeys(
+                    ("before_plan", "before_tasks", "after_specify", "after_clarify", "after_plan",
+                     "after_tasks", "after_analyze", "after_implement", "after_converge"),
+                    "speckit.factory.status",
+                ),
+            }
+            for event, command in expected_hooks.items():
+                with self.subTest(event=event):
+                    hooks = [hook for hook in registry["hooks"][event] if hook["extension"] == "factory"]
+                    self.assertEqual(len(hooks), 1)
+                    self.assertEqual(hooks[0]["command"], command)
+                    self.assertIs(hooks[0]["optional"], False)
 
 
 if __name__ == "__main__":

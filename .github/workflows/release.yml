@@ -102,7 +102,7 @@ jobs:
           cat >"$notes" <<EOF
           Development build \`$V\` of commit \`$C\` ([run]($RUN_URL)).
 
-          Install: \`specify extension add speckit-factory --from $DEV_URL\`
+          After following the install checks in the repository README: \`specify extension add --from $DEV_URL\`
 
           Promote this pre-release to a full release to publish it as the next minor version.
 
