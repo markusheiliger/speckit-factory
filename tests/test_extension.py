@@ -35,6 +35,10 @@ class ExtensionScaffoldTests(unittest.TestCase):
             for resource in command.get("resources", []):
                 self.assertTrue((EXTENSION / resource).is_file(), resource)
 
+    def test_portable_status_and_upgrade_helpers_are_shipped(self):
+        self.assertTrue((EXTENSION / "scripts" / "status.py").is_file())
+        self.assertTrue((EXTENSION / "scripts" / "upgrade.py").is_file())
+
 
 CHECKOUT = "actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683"
 SETUP_PYTHON = "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"

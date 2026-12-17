@@ -38,7 +38,7 @@ provides:
       description: "Use UTC for timestamp-based spec directory prefixes before specification."
     - name: "speckit.factory.status"
       file: "commands/status.md"
-      description: "Apply a spec lifecycle transition or report artifact freshness."
+      description: "Apply lifecycle status, report freshness, or revalidate Ready specs."
     - name: "speckit.factory.prepare"
       file: "commands/prepare.md"
       description: "Install or safely upgrade the bundled GitHub Actions workflows."

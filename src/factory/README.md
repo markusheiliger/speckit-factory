@@ -125,11 +125,88 @@ Run `/speckit-factory-status` without arguments to report `plan.md` and `tasks.m
 does not touch either file. A substantive spec edit still invalidates verified artifacts, even
 when the Status value changes in the same edit.
 
-The Plan and Tasks pre-hooks open an evidence attempt; the after-hook records a local baseline
-under `.specify/factory/freshness/` only if the agent used the measured inputs and confirmed the
-matching final save. Unverified generation does not block authoring or a valid status transition.
-Pre-existing artifacts without matching evidence report `unknown` with a reason; the report
-does not infer freshness from timestamps, write files, or regenerate anything.
+V2 evidence is stored under `.specify/factory/freshness-v2/` using portable project-relative
+feature identities and CRLF-normalized fingerprints for UTF-8 text. Commit these records with
+the project so fresh checkouts can reuse them. The Plan and Tasks pre-hooks still bind evidence
+to the measured inputs and the confirmed final save of the measured text. A save that differs
+only in CRLF/LF line endings still matches; any other difference publishes no evidence. Neither
+reporting nor revalidation publishes evidence. Existing v1 records are retained and are converted only by the supported
+Factory upgrade when their original checkout binding and complete evidence can be verified.
+The upgrade result lists each v1 record it finds as `migrated`, `already_migrated`,
+`unverifiable` or `error`, and counts v1 record groups bound to another checkout as unbound. Absent, malformed,
+foreign-checkout or since-edited records are never converted; those artifacts report `unknown`
+until a normal Plan or Tasks run records new evidence. Do not commit the legacy, machine-local
+`.specify/factory/freshness/` directory. When a record is not converted, the upgrade prints on
+stderr whether to rerun it in the original checkout or rerun `/speckit-plan` or `/speckit-tasks`.
+
+Run `/speckit-factory-status revalidate` to check every Ready spec in the initialized project
+without selecting a feature. The command performs no prompt, analysis, migration, evidence
+publication, Git/GitHub operation or remote action. Workflow shell steps and other automation can
+run the same operation directly from the project root, without an agent and without stdin:
+
+```sh
+python .specify/extensions/factory/scripts/status.py revalidate
+```
+
+Use whichever Python launcher your platform provides (for example `python3` on Linux). Stdout is
+always one JSON object, even when the process exits nonzero, so capture it before checking the
+exit code. Stderr carries human-readable reasons and remedies only; it is not an API.
+
+```json
+{
+  "schema_version": 1,
+  "status": "incomplete",
+  "specs": [
+    {"feature": "specs/012-billing", "outcome": "demoted",
+     "reasons": [{"code": "artifact_stale", "artifact": "tasks.md", "inputs": ["plan.md"]}]},
+    {"feature": "specs/013-invoice", "outcome": "inconclusive",
+     "reasons": [{"code": "dependency_unverified", "dependency": "specs/014-tax"}]}
+  ],
+  "issues": []
+}
+```
+
+| Run `status` | Exit | Meaning |
+|---|---:|---|
+| `complete` | 0 | Every outcome was determined and every write confirmed. No Ready specs gives empty `specs` and `issues`. |
+| `incomplete` | 1 | A candidate is inconclusive or errored, discovery was partial, a spec is unreadable, or a Status is unverified, even when `specs` is empty. Confirmed demotions still stand. |
+| `failed` | 2 | The project root or `.specify/factory/spec-locations.json` is invalid. Nothing was written. |
+
+| Spec `outcome` | Effect |
+|---|---|
+| `retained` | Ready was verified; nothing written. |
+| `demoted` | Factory confirmed the Status write to Draft. |
+| `inconclusive` | No definite blocker, but readiness could not be established; Status unchanged. |
+| `error` | An operational failure blocked a verified outcome or write; Status unchanged. |
+
+Stable spec reason codes: `artifact_missing`, `artifact_stale`, `artifact_unknown`,
+`artifact_read_failed`, `no_unchecked_tasks`, `tasks_unverified`, `dependency_missing`,
+`dependency_ambiguous`, `dependency_cycle`, `dependency_draft`, `dependency_unverified`,
+`invalid_dependency_declaration`, `spec_changed`, `status_write_failed`,
+`readiness_inputs_changed`, and `readiness_inputs_unverified`. Stable run issue codes:
+`invalid_project`, `invalid_spec_locations`, `discovery_failed`, `spec_unreadable`,
+`status_unverified`, and `ambiguous_spec_identity`. Entries carry `code` plus portable
+`feature`, `dependency`, `artifact`, `location` or sorted `inputs` details as applicable;
+specs, reasons and issues are sorted, so equivalent checkouts give identical output.
+
+Only `demoted` entries authorize downstream automation to act on a Status change; handle a
+nonzero run status separately. To recover, fix what stderr reports (file access, evidence,
+dependencies or concurrent edits) and run revalidation again. A repeat applies only outstanding
+changes and does not list already-demoted specs. Workflow consumers decide what to commit, push
+or report; Factory never does.
+
+Optional spec dependencies use an exact project-relative directory ID in the header:
+
+```markdown
+**Depends on**: ["specs/008-prepare-workflows"]
+```
+
+Configure extra roots in the version-controlled
+`.specify/factory/spec-locations.json`, for example
+`{"additional_roots":["product/features"]}`. Missing, ambiguous, cyclic, Draft or otherwise
+unverified dependencies block Ready consistently across Analyze, Graduate finalization,
+Converge and explicit revalidation. A definite violation demotes the affected Ready spec;
+inconclusive evidence leaves its recorded Status unchanged.
 
 The four former skills (`/speckit-factory-status-draft`, `/speckit-factory-status-analyze`,
 `/speckit-factory-status-implement`, and `/speckit-factory-status-converge`) are removed without

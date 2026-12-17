@@ -21,6 +21,16 @@ Pass `{"feature_dir":"<FEATURE_DIR>"}` to `report`. Show a line each for `plan.m
 with its state (`fresh`, `stale`, `missing`, or `unknown`), any changed input IDs and any reason.
 Do not refresh evidence, modify files, or gate a native operation.
 
+## Explicit invocation: revalidate Ready specs
+
+When the user explicitly invokes `/speckit-factory-status revalidate`, run
+`{SCRIPT} revalidate` from the initialized project root without stdin or a selected feature.
+Do not run Analyze, prompt, migrate evidence, or perform Git/GitHub operations. Preserve the
+runner's single JSON object and exit status; show its actionable stderr diagnostics alongside
+the result. Only `complete` means all discovered Ready candidates were verified. A
+`demoted` outcome confirms a local Status change to Draft; `inconclusive` and `error` do not
+authorize downstream automation to act. Preserve nonzero results and do not retry mutations.
+
 ## Before native Plan or Tasks: start a generation attempt
 
 Invoke `begin` with `{"operation":"plan"}` or `{"operation":"tasks"}` from the matching pre-hook,
@@ -37,7 +47,10 @@ the feature nor writes anything. Bring these steps back into the same native com
    `expected_output_sha256` and `output_path`. Save that same buffer at that path using the
    normal authoring tool. After a successful write, retain `save_confirmation` with `attempt_id`,
    `output_path`, and `output_sha256` (the measured digest of the submitted buffer). Build
-   confirmation only from the actual current final write call and its successful result.
+   confirmation only from the actual current final write call and its successful result. A save
+   that changes only CRLF/LF line endings still matches; any other difference does not.
+   Measure exactly the text the save tool will write, including its final newline, and reuse
+   digests and `consumed_inputs` from helper JSON output programmatically instead of retyping them.
 3. Give the matching after-hook the active `attempt_id` and a `receipt` object with
    `attempt_id`, `feature_key`, `operation`, `consumed_inputs`, `expected_output_sha256`, and
    `save_confirmation`. A template seed or a digest obtained from disk after saving cannot

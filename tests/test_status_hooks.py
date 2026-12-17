@@ -43,6 +43,15 @@ class StatusHookManifestTests(unittest.TestCase):
                        "save_confirmation", "before the final ordinary native save", "starts a new attempt"):
             self.assertIn(phrase, text)
 
+    def test_explicit_revalidation_is_additive_and_uses_the_direct_runner(self):
+        text = (EXTENSION / "commands" / "status.md").read_text(encoding="utf-8")
+        self.assertIn("Bare invocation: report freshness", text)
+        self.assertIn("Explicit invocation: revalidate Ready specs", text)
+        self.assertIn("{SCRIPT} revalidate", text)
+        self.assertIn("without stdin or a selected feature", text)
+        self.assertIn("Do not run Analyze, prompt, migrate evidence", text)
+        self.assertIn("demoted", text)
+
     def test_graduate_finalizes_after_workflow_without_changing_captured_json(self):
         text = (EXTENSION / "commands" / "graduate.md").read_text(encoding="utf-8")
         self.assertIn("invoke `/speckit-factory-status`", text)

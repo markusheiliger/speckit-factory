@@ -60,6 +60,14 @@ python3 -m pip install -r requirements-dev.txt
 python3 -m unittest discover -s tests
 ```
 
+The freshness and readiness compatibility baseline is Spec Kit v1.4.8. The direct Status
+revalidation runner does not require the Spec Kit CLI, GitHub Actions, credentials or network
+access. For migration, use the target package's `scripts/upgrade.py`; native extension
+installation by itself does not invoke Factory conversion in v1.4.8. See the tagged
+[extension CLI contract](https://github.com/github/spec-kit/blob/v1.4.8/docs/extensions/cli.md#install-an-extension)
+and the [feature consumer matrix](../specs/009-portable-readiness-revalidation/quickstart.md)
+for fresh-checkout, v1 migration, failure-recovery and Windows/Linux validation steps.
+
 The workflow tests run a copy of `workflows/graduate.yml` with each phase launch replaced by
 `tests/graduate_dispatch.py`. They prove workflow control flow only. The launcher tests
 separately cover the JSONL outcome boundary; live Copilot behavior must still be verified in

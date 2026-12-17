@@ -4,7 +4,7 @@ A custom [Spec Kit extension](https://github.com/github/spec-kit/blob/main/docs/
 with ID `factory`. In Copilot's skills layout, use [`/speckit-factory-graduate`](src/factory/README.md#graduate)
 to prepare an existing specification for implementation,
 [`/speckit-factory-status`](src/factory/README.md#spec-status-lifecycle) to report plan and task
-freshness, [`/speckit-factory-timestamp`](src/factory/README.md#timestamp) for UTC spec directory prefixes,
+freshness or explicitly revalidate Ready specs, [`/speckit-factory-timestamp`](src/factory/README.md#timestamp) for UTC spec directory prefixes,
 and [`/speckit-factory-prepare`](src/factory/README.md#prepare) to install and safely upgrade the
 bundled GitHub Actions workflows.
 Timestamp also runs automatically before native `/speckit-specify`; Graduate does not support layouts
@@ -50,13 +50,19 @@ configuration or hook state, or if you cannot establish what it will replace.
 
 Record the prior version, priority and settings from `specify extension list --json` and the
 extension configuration. Back up the prior package, affected files, registry, configuration and
-hooks. With no concurrent project changes, use the verified newer versioned URL as `release_url`
-and the recorded priority as `prior_priority`:
+hooks. Extract a verified, versioned target package and run its upgrade helper from the consumer
+project root. The helper uses native force-add, verifies the resulting package and effective
+Status routes before migration, and retains v1 records:
 
 ```sh
-specify extension add --from "$release_url" --force --priority "$prior_priority"
-specify extension list --json
+python /path/to/target-package/scripts/upgrade.py \
+  --from "$release_url" --expected-version "X.Y.Z" --priority "$prior_priority"
 ```
+
+For a development refresh, use `--dev /absolute/path/to/target-package/src/factory` instead of
+`--from`. Pass the exact target manifest version (`0.0.0` for an unbuilt source package). This
+procedure is based on the [Spec Kit v1.4.8 extension CLI contract](https://github.com/github/spec-kit/blob/v1.4.8/docs/extensions/cli.md#install-an-extension);
+native `extension add` itself does not run Factory's migration.
 
 ### Verify the result
 
@@ -72,9 +78,29 @@ retired status skills should no longer be registered. Unrelated skills and user-
 should be unchanged. See [status migration and evidence limits](src/factory/README.md#spec-status-lifecycle).
 
 Spec Kit can skip a conflicting skill but still install other skills and hooks. Cancellation can
-also return success. Don't use the exit code alone. Force-add removes the prior installation
-first and is not transactional; if an upgrade fails or produces incomplete output, stop and
-recover from the backup rather than retrying blindly.
+also return success. The upgrade helper checks the effective integration invocation and core
+hook handoffs in addition to the CLI result. If installation or readback is incomplete, it stops
+before migration; recover from the backup before any retry. A migration-only failure can be
+retried through the same helper after readback confirms the already-installed target. When the
+installed package already matches the target byte-for-byte, a rerun skips native force-add and
+repeats only readback and migration, so retries never reinstall blindly. Readback supports the
+Copilot skills layout and the generic integration's command or skills layout; any other active
+integration stops as `incomplete` before conversion. Review and
+commit successfully migrated v2 records separately; the helper does not stage or commit them.
+
+The readback verifies the rendered Status body and package version rather than comparing native
+output byte-for-byte with `commands/status.md`: Spec Kit v1.4.8 wraps skills in generated
+frontmatter, adds the Copilot skill heading, and resolves `{SCRIPT}` for the selected integration.
+Generic command files instead carry the extension manager's `<!-- Extension: factory -->` and
+`<!-- Config: .specify/extensions/factory/ -->` context note. The generic integration's commands
+directory and skills layout are read from `integration_settings.generic.parsed_options` in
+`.specify/integration.json`. These are observed v1.4.8 implementation details, not a broader
+extension-format contract; see the
+[command registrar](https://github.com/github/spec-kit/blob/v1.4.8/src/specify_cli/agents.py),
+[extension manager](https://github.com/github/spec-kit/blob/v1.4.8/src/specify_cli/extensions/__init__.py),
+and [integration state](https://github.com/github/spec-kit/blob/v1.4.8/src/specify_cli/integration_state.py).
+Factory's upgrade preflight parses only the required manifest and hook fields with the Python
+standard library; it does not require PyYAML in the consumer runtime.
 
 ### Development builds
 
