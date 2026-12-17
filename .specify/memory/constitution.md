@@ -1,19 +1,3 @@
-<!--
-Sync Impact Report
-- Version change: 1.1.0 → 2.0.0 (MAJOR: replaces required identity, namespace and source root)
-- Modified principles:
-  II. Extension Over Modification: requires the `factory` extension ID and `speckit.factory`
-  command namespace while retaining "Spec Kit Factory" as the display name. This lets Spec Kit
-  generate the public `speckit-factory-` skill prefix through its supported naming rules.
-  V. Portability and Isolation: sets the installable source root to `src/factory/`.
-- Modified sections: Architecture and Distribution, item 2 (Extension source): uses `src/factory/`.
-- Added sections: none
-- Removed sections: none
-- Dependent templates: not modified (they read the constitution at runtime)
-- Follow-up: align the existing skill-naming spec and plan with this decision. The implementation
-  and one-time developer reinstall are outside this amendment; preserve user-owned content.
--->
-
 # Spec Kit Factory Constitution
 
 ## Project Mission
@@ -88,6 +72,9 @@ while explicit contracts and failures let users recover without guesswork.
   development tooling MUST remain separate from the distributed extension.
 - The extension MUST NOT depend on repository-specific paths, personal environments, hardcoded
   credentials or undocumented infrastructure.
+- The extension MUST support Windows and Linux as consumer platforms. macOS support is best-effort.
+- Packaged runtime code MUST NOT assume a particular path separator, line ending, filename
+  case-sensitivity behavior or Python interpreter name.
 - Platform-specific and integration-specific dependencies MUST be isolated, justified and
   documented.
 - Solutions SHOULD be platform-independent and agent-independent wherever practical.
@@ -102,12 +89,18 @@ specific machine or agent, breaks installation in real projects.
 - Defect fixes MUST include regression coverage where practical.
 - Extension manifests, command registration, referenced resources and packaging integrity MUST be
   validated by automated checks.
-- Changes affecting installation or runtime behavior MUST be validated in a separate,
-  representative Spec Kit consumer project.
+- Changes affecting installation, runtime behavior or file handling MUST be validated in a
+  separate, representative Spec Kit consumer project on both Windows and Linux. WSL2 is
+  acceptable for Linux validation. Validation results MUST be recorded for both platforms.
+- A test that requires a capability unavailable on one supported platform MUST explicitly skip on
+  that platform and report the missing capability. The behavior MUST be tested on the other
+  supported platform.
+- Documentation-only changes are exempt from the cross-platform validation and result-recording
+  requirements.
 - The existing test suite MUST remain passing.
 
 **Rationale**: Extension defects surface in other people's projects; automated structural checks
-plus consumer-project validation catch them before release.
+plus consumer-project validation on both supported platforms catch them before release.
 
 ### VII. Compatibility and Versioning
 
@@ -199,4 +192,4 @@ Quality gates:
 - Compliance MUST be checked during planning and review; unresolved violations block
   implementation or merge.
 
-**Version**: 2.0.0 | **Ratified**: 2026-12-15 | **Last Amended**: 2026-12-16
+**Version**: 2.1.0 | **Ratified**: 2026-12-15 | **Last Amended**: 2026-12-17
