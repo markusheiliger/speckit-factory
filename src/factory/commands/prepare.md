@@ -1,0 +1,83 @@
+---
+description: "Install or safely upgrade the GitHub Actions workflows bundled with Spec Kit Factory."
+---
+
+# Prepare
+
+Install the GitHub Actions workflows bundled with this skill into the project's `.github/workflows/`
+folder, or safely upgrade them after a Factory upgrade. A Spec Kit workflow bundled with this skill
+does all the work deterministically: its helper decides every file action, writes files and records
+ownership. You only check prerequisites, start that workflow once and report its recorded outcome.
+Never inspect, create, edit, delete or decide anything about workflow files yourself, and never
+commit, push or change GitHub settings.
+
+## User Input
+
+```text
+$ARGUMENTS
+```
+
+Prepare takes no input. Ignore any arguments other than to mention that they were not used.
+
+## 1. Preflight
+
+Stop before running anything if any check fails. Report what is missing and how to fix it. Never fall
+back to another workflow location.
+
+1. **Workflow resource**: the workflow is the file `workflows/prepare.yml` inside this skill's own
+   folder, next to this `SKILL.md`. In a standard Copilot project that is
+   `.github/skills/speckit-factory-prepare/workflows/prepare.yml`. Resolve its absolute path from this
+   skill's location, not from the current working directory. Never use a copy under `.specify/`. The
+   sibling helper `workflows/prepare.py` and at least one file under `github/workflows/` in the same
+   skill folder must also exist. If any is missing, report that the extension must be reinstalled or
+   the skill regenerated using the documented Factory install checks.
+2. **CLIs**: require `specify` on PATH (`specify version`) and `python3 --version`. Copilot CLI is not
+   required.
+3. **Project root**: run `git rev-parse --show-toplevel`. The current working directory must be that
+   repository root, and it must contain the `.specify/` directory of an initialized Spec Kit project.
+   If `SPECIFY_INIT_DIR` is set to any other directory, stop: it would redirect the run and its state.
+
+## 2. Run
+
+From the repository root, run exactly once with empty, non-interactive standard input:
+
+```text
+specify workflow run "<absolute workflow path>" --json
+```
+
+Do not pass inputs and do not retry automatically. The result is one JSON object with `run_id` and
+`status`.
+
+## 3. Read the outcome
+
+1. `run_id` must be a single path component of letters, digits, `.`, `_` or `-`, and not `.` or `..`.
+   Otherwise report failure.
+2. Read `.specify/workflows/runs/<run_id>/state.json`. Its `run_id` must match and its `status` must
+   equal the CLI `status`.
+3. The run succeeded only when the CLI exit code is 0, both statuses are `completed`, and
+   `step_results.apply.status` and `step_results.validate.status` are both `completed`. Any other
+   status, including `paused`, is a failure.
+4. The per-file outcome is `step_results.apply.output.data.files`: a list of entries with `path`,
+   `action` and `reason`. Never reconstruct it by looking at files.
+
+## 4. Report
+
+On success, show one table row per entry in the given order with its path, action and reason, then
+summarize the counts per action. Explain what needs the user's attention:
+
+- `installed` / `upgraded`: the file was written; review and commit it when ready.
+- `unchanged`: nothing to do.
+- `skipped-modified`: the file was changed locally after Prepare wrote it, so Prepare kept it. Merge
+  the bundled version by hand if wanted.
+- `skipped-untracked`: a file Prepare did not install already exists at that path, so Prepare kept it
+  and does not manage it. To let Prepare manage it, move or remove it and run Prepare again.
+- `retired`: the current Factory release no longer ships this workflow. Prepare neither deleted nor
+  recreated it; remove it yourself if it is no longer needed.
+
+Remind the user that Prepare only changed local files, recorded ownership in
+`.specify/factory/prepare/manifest.json` (commit it with the workflows), and did not commit or push.
+
+On failure, report the run ID, the status, and the error from the CLI JSON `error`, the state's
+`error`, or the failing step's `stderr`. Do not claim whether files were or were not written. Explain
+that Prepare can be run again safely once the cause is fixed: files written before the failure stay
+recorded, and an interrupted write is recovered or discarded on the next run.

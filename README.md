@@ -4,7 +4,9 @@ A custom [Spec Kit extension](https://github.com/github/spec-kit/blob/main/docs/
 with ID `factory`. In Copilot's skills layout, use [`/speckit-factory-graduate`](src/factory/README.md#graduate)
 to prepare an existing specification for implementation,
 [`/speckit-factory-status`](src/factory/README.md#spec-status-lifecycle) to report plan and task
-freshness, and [`/speckit-factory-timestamp`](src/factory/README.md#timestamp) for UTC spec directory prefixes.
+freshness, [`/speckit-factory-timestamp`](src/factory/README.md#timestamp) for UTC spec directory prefixes,
+and [`/speckit-factory-prepare`](src/factory/README.md#prepare) to install and safely upgrade the
+bundled GitHub Actions workflows.
 Timestamp also runs automatically before native `/speckit-specify`; Graduate does not support layouts
 without Copilot skills.
 
@@ -20,8 +22,8 @@ the project with an integration. For the chat skills, select Copilot with
    below. For an old `speckit-factory` dev copy, use the
    [one-time dev reinstall](src/factory/README.md#replace-an-old-dev-install).
 2. In Copilot, check the visible skill names and project destinations:
-   `.github/skills/speckit-factory-graduate`, `.github/skills/speckit-factory-timestamp`, and
-   `.github/skills/speckit-factory-status`.
+   `.github/skills/speckit-factory-graduate`, `.github/skills/speckit-factory-timestamp`,
+   `.github/skills/speckit-factory-status`, and `.github/skills/speckit-factory-prepare`.
    Check for files as well as directories, including hidden entries. Look for leftovers under
    `.specify/extensions/factory/` and Factory hook entries in `.specify/extensions.yml`.
    If a name is taken, a destination is occupied, or you cannot verify that add would preserve
@@ -59,8 +61,11 @@ specify extension list --json
 ### Verify the result
 
 Confirm `factory` is listed as **Spec Kit Factory** with the intended version. In the Copilot
-skills layout, check that each skill appears once, all three generated `SKILL.md` files exist, and
-Graduate has `workflows/graduate.yml` under its skill directory. Confirm `.specify/extensions.yml`
+skills layout, check that each skill appears once, all four generated `SKILL.md` files exist,
+Graduate has `workflows/graduate.yml` under its skill directory, and Prepare has
+`workflows/prepare.yml`, `workflows/prepare.py` and `github/workflows/speckit-sync.yml` under its
+skill directory. Adding or upgrading the extension does not write `.github/workflows/`; run
+`/speckit-factory-prepare` for that. Confirm `.specify/extensions.yml`
 has the enabled `before_specify` hook for `speckit.factory.timestamp`. All seven lifecycle
 after-hooks and the Plan/Tasks pre-hooks should target `speckit.factory.status`, and the four
 retired status skills should no longer be registered. Unrelated skills and user-owned files

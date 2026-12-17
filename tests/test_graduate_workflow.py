@@ -348,11 +348,16 @@ class InstallationTests(unittest.TestCase):
                     "speckit-factory-graduate",
                     "speckit-factory-timestamp",
                     "speckit-factory-status",
+                    "speckit-factory-prepare",
                 ],
             )
             graduate = skills / "speckit-factory-graduate"
             self.assertTrue((graduate / "SKILL.md").is_file())
             self.assertTrue((graduate / "workflows" / "phase.py").is_file())
+            prepare = skills / "speckit-factory-prepare"
+            for resource in ("workflows/prepare.yml", "workflows/prepare.py", "github/workflows/speckit-sync.yml"):
+                self.assertEqual((prepare / resource).read_bytes(), (source / resource).read_bytes(), resource)
+            self.assertFalse((project / ".github" / "workflows" / "speckit-sync.yml").exists())
             for name in (
                 "speckit-factory-timestamp",
                 "speckit-factory-status",

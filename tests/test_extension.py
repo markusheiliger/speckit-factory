@@ -28,7 +28,7 @@ class ExtensionScaffoldTests(unittest.TestCase):
         commands = data["provides"]["commands"]
         self.assertCountEqual([command["name"] for command in commands],
                               ["speckit.factory.graduate", "speckit.factory.timestamp",
-                               "speckit.factory.status"])
+                               "speckit.factory.status", "speckit.factory.prepare"])
         for command in commands:
             self.assertFalse(command.get("aliases"))
             self.assertTrue((EXTENSION / command["file"]).is_file())
@@ -312,6 +312,75 @@ class GraduateSkillInstructionTests(unittest.TestCase):
             "Never pick `analyze_continue` only because it exists",
         ):
             self.assertIn(phrase, self.skill)
+
+
+class PrepareManifestTests(unittest.TestCase):
+    def setUp(self):
+        self.workflow = yaml.safe_load((EXTENSION / "workflows" / "prepare.yml").read_text(encoding="utf-8"))
+        self.steps = {step["id"]: step for step in self.workflow["steps"]}
+
+    def test_prepare_skill_bundles_its_workflow_helper_and_github_workflows(self):
+        prepare = next(c for c in manifest()["provides"]["commands"] if c["name"] == "speckit.factory.prepare")
+        self.assertEqual(prepare["file"], "commands/prepare.md")
+        self.assertEqual(prepare["resources"], ["workflows/prepare.yml", "workflows/prepare.py",
+                                                "github/workflows/speckit-sync.yml"])
+        bundled = sorted(p.relative_to(EXTENSION).as_posix() for p in (EXTENSION / "github").rglob("*")
+                         if p.is_file())
+        self.assertEqual(bundled, ["github/workflows/speckit-sync.yml"])
+
+    def test_workflow_is_shell_only_and_validates_the_report_through_env(self):
+        self.assertEqual(self.workflow["workflow"]["id"], "speckit-factory-prepare")
+        self.assertNotIn("integration", self.workflow["workflow"])
+        self.assertNotIn("inputs", self.workflow)
+        self.assertEqual(list(self.steps), ["apply", "validate"])
+        for mode, step in self.steps.items():
+            self.assertEqual(step["type"], "shell")
+            self.assertEqual(step["output_format"], "json")
+            self.assertIn("os.environ['SPECKIT_WORKFLOW_DIR'], 'prepare.py'", step["run"])
+            self.assertIn(f"sys.argv=['prepare.py','{mode}']", step["run"])
+            self.assertNotIn("{{", step["run"])
+        self.assertEqual(self.steps["validate"]["env"], {"PREPARE_REPORT": "{{ steps.apply.output.stdout }}"})
+
+    def test_placeholder_is_manual_only_without_permissions_or_actions(self):
+        data = yaml.safe_load((EXTENSION / "github" / "workflows" / "speckit-sync.yml").read_text(encoding="utf-8"))
+        triggers = data.get("on", data.get(True))
+        self.assertEqual(list(triggers), ["workflow_dispatch"])
+        self.assertEqual(data["permissions"], {})
+        steps = [step for job in data["jobs"].values() for step in job["steps"]]
+        self.assertTrue(steps)
+        self.assertTrue(all("uses" not in step for step in steps))
+
+
+class PrepareInstructionTests(unittest.TestCase):
+    """Static prompt checks only; live agent behavior is verified in a consumer project."""
+
+    def setUp(self):
+        text = (EXTENSION / "commands" / "prepare.md").read_text(encoding="utf-8")
+        self.command = " ".join(text.split())
+
+    def test_instructions_cover_preflight_launch_and_reporting(self):
+        for phrase in (
+            "Never inspect, create, edit, delete or decide anything about workflow files yourself",
+            "never commit, push or change GitHub settings",
+            "`workflows/prepare.yml` inside this skill's own folder",
+            "Never use a copy under `.specify/`",
+            "require `specify` on PATH",
+            "`python3 --version`",
+            "Copilot CLI is not required",
+            "`git rev-parse --show-toplevel`",
+            "contain the `.specify/` directory of an initialized Spec Kit project",
+            "If `SPECIFY_INIT_DIR` is set to any other directory, stop",
+            "Stop before running anything if any check fails",
+            "run exactly once with empty, non-interactive standard input",
+            'specify workflow run "<absolute workflow path>" --json',
+            "do not retry automatically",
+            "`.specify/workflows/runs/<run_id>/state.json`",
+            "`step_results.apply.status` and `step_results.validate.status` are both `completed`",
+            "`step_results.apply.output.data.files`",
+            "Never reconstruct it by looking at files",
+            "Do not claim whether files were or were not written",
+        ):
+            self.assertIn(phrase, self.command)
 
 
 class TimestampManifestTests(unittest.TestCase):

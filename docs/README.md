@@ -16,7 +16,7 @@ specify extension list --json
 
 For the legacy ID, follow the [one-time dev reinstall](../src/factory/README.md#replace-an-old-dev-install)
 instead. The user-facing Copilot skills are `/speckit-factory-graduate`,
-`/speckit-factory-timestamp`, and `/speckit-factory-status`. Verify that the four former
+`/speckit-factory-timestamp`, `/speckit-factory-status`, and `/speckit-factory-prepare`. Verify that the four former
 status skills are absent after a [safe refresh](../README.md#upgrade-an-existing-factory-install).
 
 ## Spec status lifecycle
@@ -64,6 +64,10 @@ The workflow tests run a copy of `workflows/graduate.yml` with each phase launch
 `tests/graduate_dispatch.py`. They prove workflow control flow only. The launcher tests
 separately cover the JSONL outcome boundary; live Copilot behavior must still be verified in
 a separate consumer project.
+
+`tests/test_prepare.py` runs the Prepare helper in disposable projects, including injected
+interruptions through the test-only `PREPARE_TEST_FAULT` variable, and runs the shipped
+`workflows/prepare.yml` with the real Spec Kit CLI. None of these tests need Copilot.
 
 ## Release
 

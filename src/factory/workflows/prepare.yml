@@ -1,0 +1,27 @@
+# Prepare workflow, run by the prepare skill from its own skill folder.
+# Shell steps only: the bundled helper makes every decision and file change,
+# and the second step fails the run unless the helper's report is valid.
+schema_version: '1.0'
+workflow:
+  id: speckit-factory-prepare
+  name: Prepare
+  version: 0.1.0
+  author: Markus Heiliger
+  description: Installs or safely upgrades the GitHub Actions workflows bundled with Spec Kit Factory.
+requires:
+  speckit_version: '>=1.4.8'
+steps:
+- id: apply
+  type: shell
+  run: python3 -c "import os,runpy,sys; sys.argv=['prepare.py','apply']; runpy.run_path(os.path.join(os.environ['SPECKIT_WORKFLOW_DIR'], 'prepare.py'), run_name='__main__')"
+  timeout: 300
+  output_format: json
+  output_encoding: utf-8
+- id: validate
+  type: shell
+  run: python3 -c "import os,runpy,sys; sys.argv=['prepare.py','validate']; runpy.run_path(os.path.join(os.environ['SPECKIT_WORKFLOW_DIR'], 'prepare.py'), run_name='__main__')"
+  timeout: 60
+  output_format: json
+  output_encoding: utf-8
+  env:
+    PREPARE_REPORT: '{{ steps.apply.output.stdout }}'

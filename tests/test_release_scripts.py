@@ -102,6 +102,9 @@ class PackageScriptTests(unittest.TestCase):
             names = {n for n in zf.namelist() if not n.endswith("/")}
             manifest = yaml.safe_load(zf.read("extension.yml"))
         self.assertEqual(names, expected)
+        self.assertTrue({"commands/prepare.md", "workflows/prepare.yml", "workflows/prepare.py",
+                         "github/workflows/speckit-sync.yml"} <= names)
+        self.assertFalse(any(name.startswith(".specify/") for name in names))
 
         packaged = run("version.sh", "packaged", "out.zip", cwd=self.repo)
         self.assertEqual(packaged.stdout.strip(), "0.0.4", packaged.stderr)

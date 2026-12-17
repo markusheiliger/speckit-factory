@@ -3,7 +3,7 @@
 This directory is the installable Spec Kit extension. Add commands under `commands/` and register them in `extension.yml`.
 
 Install this directory during development after confirming the project has no existing Factory
-installation or conflicts at the three generated skill names (Graduate, Timestamp, and Status):
+installation or conflicts at the four generated skill names (Graduate, Timestamp, Status, and Prepare):
 
 ```sh
 specify extension add --dev /absolute/path/to/speckit-factory/src/factory
@@ -17,9 +17,9 @@ for release installation and upgrade checks.
 Only the legacy `speckit-factory` **`--dev`** copy needs this one-time reinstall. It is not a
 release upgrade. Before removing it:
 
-1. Check all three names in Copilot's skill list and check for files or folders at
-   `.github/skills/speckit-factory-graduate`, `.github/skills/speckit-factory-timestamp`, and
-   `.github/skills/speckit-factory-status`.
+1. Check all four names in Copilot's skill list and check for files or folders at
+   `.github/skills/speckit-factory-graduate`, `.github/skills/speckit-factory-timestamp`,
+   `.github/skills/speckit-factory-status`, and `.github/skills/speckit-factory-prepare`.
    Also check that `factory` is not already registered and has no leftovers under
    `.specify/extensions/factory/` or in `.specify/extensions.yml`. If either name is occupied
    or the add would replace existing content, stop before running remove or add. Identify
@@ -39,7 +39,7 @@ release upgrade. Before removing it:
    specify extension list --json
    ```
 
-Verify the `factory` ID, all three generated skills, Graduate's bundled workflow, the
+Verify the `factory` ID, all four generated skills, Graduate's and Prepare's bundled workflows, the
 `before_specify` hook for `speckit.factory.timestamp`, and all nine Status hooks. Confirm no
 old Factory entries, duplicate hooks or changes to unrelated content. A native add can skip a
 skill and still report success; if any output is missing, stop and investigate before retrying.
@@ -136,6 +136,65 @@ The four former skills (`/speckit-factory-status-draft`, `/speckit-factory-statu
 aliases. Use `/speckit-factory-status` for reports and the normal native commands for lifecycle
 updates. Custom callers should pass the actual command context to `speckit.factory.status`, not
 a requested target value. Use the repository upgrade guide to refresh an existing installation.
+
+## Prepare
+
+`/speckit-factory-prepare` installs the GitHub Actions workflows bundled with Factory into the
+project's `.github/workflows/` folder and safely upgrades them in later runs. Installing or upgrading
+the extension does not change `.github/workflows/`; run Prepare when you want the bundled workflows.
+The initial release bundles one placeholder, `speckit-sync.yml`: it runs only when started manually,
+requests no repository permissions and performs no synchronization or deployment.
+
+**Requirements**
+
+- Spec Kit 1.4.8 or later with `specify` on `PATH`, Python 3 as `python3`, and Git.
+- Run from the repository root of an initialized Spec Kit project. Copilot CLI is not needed.
+- A skills layout that copies command resources into the generated skill, such as Copilot with
+  `--skills`. Spec Kit gives Markdown, TOML and other non-skill outputs no resource copies, so
+  Prepare cannot find its workflow there.
+
+**How it runs**
+
+- Bundled sources live in the extension's `github/` folder, which mirrors the consumer's `.github/`.
+  Prepare processes only `github/workflows/`; other `github/` content is reserved for future features.
+- The command checks prerequisites, runs the skill's own `workflows/prepare.yml` once with
+  `specify workflow run <path> --json`, and reports the outcome recorded in
+  `.specify/workflows/runs/<run_id>/state.json`. It never inspects or writes workflow files itself.
+- The workflow has two shell steps and no agent steps. `apply` runs the bundled `prepare.py`, which
+  makes every decision and file change and prints one JSON report. `validate` checks that report; an
+  invalid report or a non-zero exit fails the run.
+
+**Outcomes**
+
+Each bundled or previously managed path is reported once, sorted by path, with a reason:
+
+| Action | Meaning |
+|---|---|
+| `installed` | The destination was missing; the bundled file was written and recorded. |
+| `upgraded` | The file still matched what Prepare last wrote and the bundle changed; it was replaced. |
+| `unchanged` | The file already matches the bundle; nothing was written. |
+| `skipped-modified` | The file was changed locally after Prepare wrote it, or is not a regular file; it was kept. |
+| `skipped-untracked` | A file Prepare did not write already exists there, even with identical content; it was kept and is not managed. |
+| `retired` | Prepare wrote it earlier but the bundle no longer ships it; it was neither deleted nor recreated. |
+
+**Ownership and recovery**
+
+- `.specify/factory/prepare/manifest.json` records each written workflow's repository-relative path
+  and SHA-256 hash. It lives in the project, not the installed extension, so it survives extension
+  upgrades. Commit it together with the workflows. A malformed manifest stops the run before any
+  workflow is written.
+- Files are written atomically, one at a time, and the manifest is updated after each successful
+  write. While a file is being written, `pending.json` describes it. If a run is interrupted, the next
+  run recognizes a file it had already published (same file, intended hash) and records it; anything
+  else is discarded and classified normally. A replaced file is never adopted only because its bytes
+  match.
+- `prepare.lock` prevents two Prepare runs at once. Prepare cannot stop other tools from editing the
+  same files during a run.
+- Prepare needs a local file system with hard links and atomic replacement; otherwise it stops with
+  an explicit error.
+
+Prepare only changes local files. It never commits, pushes or changes GitHub settings, and it takes
+no input and asks no questions.
 
 ## Timestamp
 
