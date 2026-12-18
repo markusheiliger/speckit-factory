@@ -164,6 +164,10 @@ below.
 
 - Factory hooks MUST NOT be registered in this repository's local Spec Kit configuration. Any
   Factory hooks or skills present there are out of scope and MUST NOT be executed or emulated.
+- This repository MAY register its own repository-local, non-Factory Spec Kit hooks on any
+  lifecycle event. Such hooks MUST be declared directly in `.specify/extensions.yml` under a
+  non-Factory extension id, MUST NOT require installing any extension, and MUST invoke only
+  repository-local development skills.
 - Specifications in this repository MUST NOT record Factory evidence (Plan, Tasks or Analyze).
 - Factory behavior as an extension, including commands, hooks, evidence and `Status` handling,
   MUST be validated only in separate consumer or disposable test projects. Evaluating this
@@ -172,20 +176,22 @@ below.
 **Status evaluation exception**: Factory's Status evaluator MAY evaluate and update the `Status`
 of specifications in this repository, under all of the following conditions:
 
-- It MUST run from the extension source (`src/factory/scripts/status.py evaluate`) through a
-  repository-local development skill. Factory MUST NOT be installed to provide it, and its
+- It MUST run from the extension source (`src/factory/scripts/status.py evaluate`) through the
+  repository-local `dev-spec-status` skill. Factory MUST NOT be installed to provide it, and its
   implementation MUST NOT be copied into the development environment.
-- It MUST only evaluate. It MUST NOT record evidence, and neither the skill nor this repository's
-  configuration may register or depend on Factory hooks.
+- It MUST only evaluate and MUST NOT record evidence. Repository-local hooks MAY trigger it on any
+  lifecycle event, but only by invoking `dev-spec-status` with the affected spec's ID; no hook
+  may call the evaluator directly or depend on Factory hooks.
 - Without evidence, Status relies on P2 (every task checked yields `Completed`), FR-004a (a
   `Ready` or `Completed` spec with both checked and unchecked tasks stays or returns to `Ready`)
-  and readiness demotion. `Ready` before implementation starts remains author-set: evaluation
-  cannot confirm it and demotes it to `Draft`, so a spec SHOULD be evaluated before
-  implementation only when that demotion is intended.
+  and readiness demotion. When Status hooks run on pre-implementation events, an author-set
+  `Ready` is demoted to `Draft`, so specifications move from `Draft` directly to `Completed`;
+  `Ready` arises only through FR-004a.
 - All other Factory capabilities remain prohibited in this repository.
 
-**Rationale**: Factory specifications in this repository then show their actual progress, while
-Factory's implementation, packaging, and validation remain separate from this repository.
+**Rationale**: Factory specifications in this repository then show their actual progress at every
+lifecycle step, while Factory's implementation, packaging, and validation remain separate from
+this repository.
 
 Substantive changes MUST follow the standard Spec Kit lifecycle:
 
@@ -221,4 +227,4 @@ Quality gates:
 - Compliance MUST be checked during planning and review; unresolved violations block
   implementation or merge.
 
-**Version**: 2.3.0 | **Ratified**: 2026-12-15 | **Last Amended**: 2026-12-18
+**Version**: 2.4.0 | **Ratified**: 2026-12-15 | **Last Amended**: 2026-12-18
