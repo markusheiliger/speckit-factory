@@ -9,7 +9,7 @@ verify Factory-specific behavior.
   source or test that does. Distinguish a documented extension contract from an observed
   implementation detail, and both from Factory-specific behavior.
 - For version-sensitive claims, use the task's target Spec Kit release or, if none is specified,
-  the compatibility baseline in the [Factory README](README.md). Cite evidence at the release tag
+  the compatibility baseline in the [Factory help](docs/README.md#prerequisites). Cite evidence at the release tag
   and name the release checked. For explicitly unreleased work, cite the exact upstream commit
   and label the result unreleased; do not infer released behavior from the default branch.
 - If upstream evidence is inaccessible, inconclusive, or conflicts with local observations, say

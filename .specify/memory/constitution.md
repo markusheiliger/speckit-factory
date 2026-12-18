@@ -127,7 +127,10 @@ declared compatibility let them upgrade safely.
 - Speculative abstractions, unnecessary dependencies and premature generalization MUST be avoided.
 - Each component MUST have a clear, single responsibility.
 - Shared behavior MUST have a single authoritative implementation.
-- Documentation and examples MUST be updated together with the functionality they describe.
+- Documentation and examples MUST be updated together with the functionality they describe, as
+  enforced by the documentation currency gate in Development Workflow and Quality Gates.
+- Documentation MUST describe current behavior only. Each topic MUST have a single authoritative
+  description; other documents MUST link to it rather than restate it.
 - Architectural complexity MUST be justified in the implementation plan.
 
 **Rationale**: A small, clearly structured extension is easier to review, test, port and keep
@@ -138,8 +141,9 @@ aligned with upstream Spec Kit.
 The project distinguishes four environments, which MUST NOT be conflated:
 
 1. **Development environment**: this repository, including `.specify/` (Spec Kit configuration and
-   this constitution), development specifications, `tests/`, `docs/` and `.github/` automation. It
-   is used to build the extension and is never distributed.
+   this constitution), development specifications, `tests/`, `docs/` (user help, published from
+   the repository) and `.github/` automation. It is used to build the extension and is never
+   distributed.
 2. **Extension source**: `src/factory/`, containing the `extension.yml` manifest, command
    templates and other extension resources. It is the sole source of distributed runtime content
    and MUST be installable on its own (for example, via `specify extension add --dev`).
@@ -155,6 +159,36 @@ Every runtime resource that Spec Kit discovers through the manifest (such as com
 registered in the manifest, and every resource the manifest registers or references MUST exist in
 the extension source. Documentation and packaging metadata (such as the extension `README.md` and
 `LICENSE`) MAY be distributed without manifest registration.
+
+## Documentation Structure
+
+Documentation is split by audience, and each audience has one home:
+
+- **User help** (`docs/`): the help system for people who install Factory into a Spec Kit project.
+  It MUST contain only consumer-facing content and MUST be organized as follows:
+  - `docs/README.md` MUST be the entry page: what Factory is and its prerequisites, with links to
+    installation, upgrade and removal and to every other help page.
+  - Each user-facing command MUST have its own page describing its purpose, invocation,
+    parameters, prerequisites, results and failure behavior.
+  - Each supported scenario (an end-to-end user goal that may span several commands, hooks or
+    workflows) MUST have its own page that links to the command pages it uses.
+  - Each Spec Kit workflow shipped by the extension MUST be documented with a Mermaid flowchart of
+    its steps, decisions and outcomes. Flowcharts MUST use straight connectors by starting with
+    `%%{init: {"flowchart": {"curve": "linear"}}}%%`.
+  - Pages MUST be focused on one topic and MUST link to related pages instead of repeating their
+    content. Every help page MUST be reachable from `docs/README.md`.
+- **Package entry page** (`src/factory/README.md`): a short introduction distributed with the
+  extension. It MUST link to the user help using absolute repository URLs, because `docs/` is not
+  distributed, and MUST NOT duplicate help content.
+- **Repository overview** (`README.md`): a brief introduction that links to the user help and to
+  the contributor guide.
+- **Contributor guide** (`CONTRIBUTING.md`): development, testing and release guidance for this
+  repository. Contributor content MUST NOT appear in `docs/`.
+- **Agent guidance** (`AGENTS.md`): instructions for coding agents working in this repository.
+
+**Rationale**: Users find help by what they want to use or achieve, so help organized around
+commands and scenarios, linked from one entry page, is easier to navigate and keep current than a
+single long document. Flowcharts make multi-step workflow behavior visible at a glance.
 
 ## Development Workflow and Quality Gates
 
@@ -200,7 +234,8 @@ Substantive changes MUST follow the standard Spec Kit lifecycle:
 3. **Plan**: define the technical approach, including a constitutional compliance check.
 4. **Generate tasks**: produce dependency-ordered, traceable tasks.
 5. **Analyze**: verify cross-artifact consistency between specification, plan and tasks.
-6. **Implement**: execute the tasks within approved scope.
+6. **Implement**: execute the tasks within approved scope, including the documentation updates
+   they require.
 7. **Validate**: verify the result against acceptance criteria, the test suite and, where
    applicable, a representative consumer project.
 8. **Release**: publish a versioned package when appropriate.
@@ -212,6 +247,23 @@ Quality gates:
 - Changes MUST NOT be merged while the test suite fails.
 - Constitutional violations MUST be either corrected or recorded as justified exceptions in the
   implementation plan.
+
+Documentation currency gate (the project's documentation is every file named in Documentation
+Structure):
+
+- Every implementation plan's constitutional compliance check MUST include a documentation impact
+  assessment that names each documentation file the specification affects, or states with a
+  reason that none is affected.
+- Tasks MUST include an explicit task to update each affected file. A specification with
+  unchecked documentation tasks is not complete.
+- Analysis MUST report a missing documentation impact assessment, or an affected file without an
+  update task, as a constitutional violation.
+- Changes that follow the lightweight process (Principle I) and alter documented behavior MUST
+  update the affected documentation in the same change.
+
+**Rationale**: This repository does not use pull requests as a review gate, so documentation
+currency is enforced through the specification lifecycle, where Plan, Tasks, Analyze and
+Implement already check constitutional compliance.
 
 ## Governance
 
@@ -227,4 +279,4 @@ Quality gates:
 - Compliance MUST be checked during planning and review; unresolved violations block
   implementation or merge.
 
-**Version**: 2.4.0 | **Ratified**: 2026-12-15 | **Last Amended**: 2026-12-18
+**Version**: 2.5.0 | **Ratified**: 2026-12-15 | **Last Amended**: 2026-12-18

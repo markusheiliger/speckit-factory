@@ -1,0 +1,26 @@
+# Add Factory's GitHub Actions workflows
+
+Back to the [help overview](../README.md).
+
+Factory bundles GitHub Actions workflows that you can add to your repository and keep up to date
+across Factory upgrades, without overwriting your own changes.
+
+## Add the workflows
+
+1. From the repository root, run [`/speckit-factory-prepare`](../commands/prepare.md).
+2. Review the files reported as `installed`.
+3. Commit them together with `.specify/factory/prepare/manifest.json`, which records what Prepare
+   wrote so later runs can upgrade safely. Prepare never commits or pushes.
+
+## Keep them current after a Factory upgrade
+
+[Upgrading Factory](../install.md#upgrade-an-existing-factory-install) doesn't touch
+`.github/workflows/`. After upgrading, run Prepare again:
+
+- Unmodified files are `upgraded` when the bundle changed; review and commit them.
+- Files you changed are `skipped-modified` and kept; merge the bundled version by hand if you want
+  it.
+- Files the bundle no longer ships are `retired` and left in place; delete them if you don't need
+  them.
+
+See the [Prepare results](../commands/prepare.md#results) for every action.

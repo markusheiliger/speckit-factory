@@ -1,6 +1,6 @@
 name: Release extension
 
-# Versions come from v tags (see docs/README.md#release):
+# Versions come from v tags (see CONTRIBUTING.md#release):
 # - every push to main publishes a dev package to the rolling `dev` pre-release;
 # - promoting `dev` to a full release tags the tested commit major.(minor+1).0 and publishes it.
 on:
