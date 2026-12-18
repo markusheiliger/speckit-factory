@@ -4,12 +4,19 @@ description: "Drive the selected feature specification to ready-to-implement thr
 
 # Graduate
 
-Graduate the currently selected feature. A single Spec Kit workflow, bundled with this skill, does the
-work: it repeats Clarify until no questions remain, then runs Plan → Tasks → Analyze and remediates
-CRITICAL and HIGH findings from the earliest affected phase. Each loop is limited to 5 rounds. You start
-that workflow, relay its questions to the user, resume the same run with the user's exact answers and
-report the outcome. Never perform a phase yourself, and never create a feature, implement code, commit,
-push or release.
+Graduate the currently selected feature. Two files bundled with this skill do the work:
+
+- `workflows/graduate.py`, the controller, decides every step from the graduation state it keeps
+  for the feature: Clarify repeats until it has no questions, then Plan → Tasks → Analyze run, and
+  CRITICAL or HIGH findings restart the flow at the earliest affected artifact. Each Clarify loop
+  allows 5 answered rounds and the graduation allows 5 remediation rounds.
+- `workflows/graduate.yml`, the Spec Kit workflow, runs the phases the controller asks for. It never
+  pauses: a run ends when the controller stops, and you start a new run to continue.
+
+You check consent, start runs, ask the user the questions a phase raised, record their exact
+answers, and report the outcome. Never perform a phase yourself, never answer, reword, translate or
+default a question for the user, and never create a feature, implement code, commit, push or
+release.
 
 ## User Input
 
@@ -17,7 +24,7 @@ push or release.
 $ARGUMENTS
 ```
 
-The input is optional context, or the user's answer to a question from a paused graduation run.
+The input is optional context, the user's answers to pending questions, or `revoke-consent`.
 
 ## 1. Preflight
 
@@ -28,111 +35,116 @@ it. Never fall back to another workflow location.
    `integration_settings.copilot.parsed_options.skills` to be `true`. Copilot merely being installed is
    not enough. Otherwise report that Graduate supports only the Copilot integration installed with
    skills (`specify integration install copilot --integration-options="--skills"`).
-2. **Workflow resource**: the workflow is the file `workflows/graduate.yml` inside this skill's own
+2. **Skill resources**: the workflow is the file `workflows/graduate.yml` inside this skill's own
    folder, next to this `SKILL.md`. In a standard project that is
    `.github/skills/speckit-factory-graduate/workflows/graduate.yml`. Resolve its absolute
    path from this skill's location, not from the current working directory. Never use a copy under
-   `.specify/`. If the file is missing, report that the extension must be reinstalled or the skill
-   regenerated using the documented Factory install checks. The workflow's sibling `phase.py`
-   must also exist.
-3. **CLIs**: require `specify` on PATH, and Copilot CLI (`copilot --version`) because workflow steps
-   run through it. Require `python3 --version` for the bundled phase launcher.
+   `.specify/`. Its siblings `workflows/graduate.py` and `workflows/phase.py` must also exist. If a
+   file is missing, report that the extension must be reinstalled or the skill regenerated using the
+   documented Factory install checks.
+3. **CLIs**: require `specify` on PATH, Copilot CLI (`copilot --version`) because phases run
+   through it, and `python3 --version` for the bundled controller and launcher.
 4. **Feature**: run `.specify/scripts/powershell/check-prerequisites.ps1 -Json -PathsOnly` (or
    `.specify/scripts/bash/check-prerequisites.sh --json --paths-only`) from the repository root. Use
    its `FEATURE_DIR`, made relative to the repository root, and require `FEATURE_DIR/spec.md` to
    exist. If no feature is selected, ask the user to select one with Spec Kit's normal mechanism.
 
-## 2. Confirmations
+In the steps below, `<controller>` means `python3 "<absolute path of workflows/graduate.py>"`, run
+from the repository root. Every controller call prints one JSON object; on exit code 1 it is
+`{"error": "...", "kind": "..."}`. Read results only from that JSON, never from prose.
 
-1. Tell the user that every workflow step runs headless through Copilot CLI with automatic tool
-   approval (`--yolo`), and may read and write files in this project. Explain that captured phase
-   output and their answers persist in local run state under `.specify/workflows/runs/`, so they must
-   not include secrets. Start only after their explicit consent.
-2. If `plan.md` or `tasks.md` already exists in the feature directory, ask the user to confirm that
-   Graduate may regenerate them. Remediation rounds in the same run may regenerate them again; this
-   one confirmation covers that.
-3. If the user declines either confirmation, stop without changes.
+**Revoke consent**: if the input is `revoke-consent`, complete only checks 1 and 2, run
+`<controller> consent revoke`, and report whether a record was removed (`removed`). Run no phase
+and stop.
 
-## 3. Start the run
+## 2. Consent
 
-From the repository root, run with empty, non-interactive standard input:
+Run `<controller> consent status`.
 
-```text
-specify workflow run "<absolute workflow path>" --input feature=<feature dir> --json
-```
+- `valid`: continue without asking.
+- `missing` or `stale`: Show the consent `text` unchanged and ask the user whether they consent.
+  For `stale`, say first that what Graduate asks consent for has changed. Ask once. If the user
+  consents, run `<controller> consent grant` and continue. If the user declines, record nothing and
+  run nothing; stop.
 
-Pass the resolved feature directory from preflight. The result is one JSON object with `run_id`,
-`status` and, when paused, `gate`. Remember the `run_id` and the feature directory. Then handle
-the status as described below.
+Consent is recorded for this OS user in this clone and shared by all of its worktrees; it is never
+committed. `SPECKIT_COPILOT_ALLOW_ALL_TOOLS=0` turns off automatic tool approval in the phases but
+does not remove the need for consent.
 
-## 4. Paused: relay a decision
+## 3. Graduation state and confirmations
 
-A `paused` run is waiting at a decision gate. Read the gate from the run JSON, or from
-`specify workflow status <run_id> --json` when you return to a run later:
+Run `<controller> status --feature <feature dir>` and read `state`:
 
-- `gate.step_id` is the gate ID, for example `plan_verdict_2`. If `current_step_id` has the form
-  `<loop>:<id>:<n>`, use `<id>`.
-- The site is the gate ID without `_verdict_<n>` (`clarify`, `fix_spec`, `plan`, `tasks` or
-  `analyze`). The answers input is `<site>_answers`.
-- `gate.message` is the requesting phase's JSON request:
-  `{"phase":"plan","outcome":"decision","questions":[{"id":"...","prompt":"...","choices":[...]}]}`.
+- `new` or `done` (a new graduation starts): if `artifacts.plan` or `artifacts.tasks` is true,
+  ask the user to confirm that Graduate may regenerate them. Remediation rounds may regenerate them
+  again; this one confirmation covers the whole graduation. If the user declines, stop without
+  changes. If they confirm, pass `--input regenerate=confirmed` to the next run.
+- `waiting`: questions are pending; go to step 5.
+- `running`: another run holds this feature's lease; report as described under `lease_held` in
+  step 7 and stop.
+- `ready_to_run`, `failed` or `interrupted`: continue with step 4; the graduation continues where
+  it stopped.
 
-If the message is not valid JSON with at least one question, each with a unique non-empty `id`
-and a non-blank `prompt`, do not guess. Report the run ID and gate as blocked, and stop.
+## 4. Run the workflow once
 
-Present the phase, the round (`fix_spec` gates belong to a remediation round) and every question's
-`prompt` and `choices` unchanged. Do not show the gate's `approve`/`reject` options; they are
-control verdicts, not user choices. Collect exactly one answer per question ID: the exact selected
-choice when choices exist, otherwise the user's text exactly as given. Do not trim, rephrase,
-translate or default any answer. An explicit "no" or negative answer is a valid answer.
-
-**Resume only when every question has a valid answer.** First run
-`specify workflow status <run_id> --json` again. Confirm that the run is still `paused` at the same
-gate and still belongs to the same feature. Make sure no other resume of this run is in progress.
-Then resume once:
+Create a new random holder token (for example 32 hexadecimal characters) for this run. From the
+repository root, run with empty, non-interactive standard input:
 
 ```text
-specify workflow resume <run_id> --input <gate id>=approve --input <site>_answers=<payload> --json
+specify workflow run "<absolute workflow path>" --input feature=<feature dir> --input holder=<token> --json
 ```
 
-`<payload>` is `{"gate":"<gate id>","answers":{"<question id>":"<answer>"}}` serialized as JSON and
-passed as one argument value, quoted for the shell you use, never interpolated into shell code.
-`approve` only releases the gate; it is never an answer. Never approve any other gate, reuse an earlier
-verdict, or send `reject`.
+Add `--input regenerate=confirmed` when step 3 required it. Each argument value is passed as one
+argument, quoted for the shell you use, never interpolated into shell code.
 
-**Cancelled, unanswered or invalid answers**: if the user cancels, declines to answer, gives an
-answer outside the offered choices or leaves a question unanswered, send neither a verdict nor a
-resume. The run stays paused at the same gate. Report the run ID and gate, and tell the user to
-invoke Graduate again with their answers to continue. When invoked again with an answer, look up the
-paused run with `specify workflow status <run_id> --json`. If you no longer know the run ID, run
-`specify workflow status --json` and pick the paused `speckit-factory-graduate` run. Then recheck
-and resume as above.
+If the run's `status` is not `completed`, run `<controller> end --feature <feature dir> --holder <token>`
+to release the lease (it is harmless when the run already released it). Then, in every case, run
+`<controller> status --feature <feature dir>` and continue by its `state`:
 
-After each resume, handle the new status the same way. A run can pause several times; each pause
-uses a new gate.
+- `waiting`: step 5.
+- `done`: step 6.
+- `failed` or `interrupted`: step 7.
+- `ready_to_run`: run the workflow again (step 4).
+- `new` or `running`: the run did not start; step 7.
 
-## 5. Completed: report readiness
+## 5. Ask the pending questions
 
-A completed run is not, by itself, ready. Read the final outcomes from the run's persisted state
-`.specify/workflows/runs/<run_id>/state.json`, under `step_results.<step id>.output.stdout`, which
-holds each phase's JSON outcome:
+`pending` is `{"phase", "round", "questions"}`. Tell the user which phase asks and whether it is a
+remediation round (`round` > 0). Show every question's `prompt` and `choices` unchanged. Collect
+exactly one answer per question `id`: the exact selected choice when choices exist, otherwise the
+user's text exactly as given. Do not trim, rephrase, translate or default any answer. An explicit
+"no" or negative answer is a valid answer. Answers are kept in local graduation state, so remind the
+user not to include secrets.
 
-1. If `step_results.clarify_limit` exists, the Clarify limit was reached: report **not ready
-   (clarification)**. List the remaining questions from the latest `clarify_discover` outcome.
-2. Otherwise take the effective Analyze outcome: when the `analyze` outcome is `decision`, use the
-   `analyze_continue` outcome; otherwise use `analyze`. Never pick `analyze_continue` only because it
-   exists, because it can be left over from an earlier round.
-   - `critical` and `high` both 0: report **ready**.
-   - Otherwise: report **not ready (findings)** after the remediation limit, and list every finding in
-     `findings`.
-3. If the outcome cannot be read or parsed, report readiness as **unknown**.
+Record the answers only when every question has a valid answer:
 
-Also report the `medium` and `low` counts as non-blocking, the feature artifacts produced (`spec.md`,
-`plan.md`, `tasks.md`), and the Analyze `report`.
+```text
+<controller> answer --feature <feature dir> --payload <payload>
+```
 
-After the workflow has completed successfully, invoke `/speckit-factory-status` with
-the following explicit context, using the
-resolved feature directory from preflight:
+`<payload>` is `{"answers":{"<question id>":"<answer>"}}` serialized as JSON and passed as one
+argument value. If the controller rejects it (`invalid_answers`), show its error and ask again.
+
+If the user cancels, declines to answer or leaves a question unanswered, record nothing. The same
+questions stay pending; tell the user to invoke Graduate again with their answers to continue.
+
+After recording valid answers, run the workflow again (step 4).
+
+## 6. Report readiness
+
+`result` is the readiness:
+
+- `ready` → **ready**: the final Analyze has no CRITICAL or HIGH findings.
+- `not_ready_clarification` → **not ready (clarification)**: Clarify still had questions after 5
+  answered rounds in the current loop. List the remaining questions from `pending`.
+- `not_ready_findings` → **not ready (findings)**: blocking findings remain after 5 remediation
+  rounds. List every finding in `analyze.findings`.
+
+Also report the `analyze.medium` and `analyze.low` counts as non-blocking, the feature artifacts
+produced (`spec.md`, `plan.md`, `tasks.md`), and the Analyze `report`.
+
+Then invoke `/speckit-factory-status` with the following explicit context, using the resolved
+feature directory from preflight:
 
 ```text
 Invocation mode: graduate-finalization
@@ -140,28 +152,32 @@ Command outcome: completed
 Resolved feature directory: "<absolute path>"
 ```
 
-Keep the workflow readiness report separate from the Status evaluation. Do not invoke finalization
-from an intermediate Analyze step or when the workflow failed or was aborted. Run it after workflow
-completion, outside all captured native command outputs. Each captured native command response
-must remain exactly one valid JSON object; do not append hook prose to or otherwise alter those
-responses. Report the final status result with the Graduate outcome.
+Keep the readiness report separate from the Status evaluation, and report the final status result
+with the Graduate outcome. Do not invoke finalization when the graduation failed or has not
+finished. Run finalization outside all captured native command outputs: each captured phase
+response must remain exactly one valid JSON object; do not append hook prose to or otherwise alter
+those responses.
 
-## 6. Failed or aborted: report the blocker
+## 7. Report a failure
 
-- **failed**: report the phase and loop round that failed, the run ID, the artifacts already
-  completed, and the error from the run JSON or `specify workflow status <run_id> --json`. Readiness is
-  **unknown**, never ready. Explain the corrective action:
-  - `validate_analyze` / `analyze_invalid`: the Analyze outcome had missing, non-integer or
-    inconsistent counts or route.
-  - `*_rejected` or a `from_json` error: a phase returned missing, malformed, truncated, prose-only or
-    wrongly tagged output, or a continuation requested a second decision.
-  - `*_exhausted`: a decision pool was exhausted.
-  - A failed command step: the Copilot CLI phase itself failed.
+Readiness is **unknown**, never ready. Report the phase, the round and the failure kind from
+`failure` (or from the controller error), the artifacts already completed, and the corrective
+action:
 
-  After the blocker is fixed, the user can retry with `specify workflow resume <run_id>`, or invoke
-  Graduate again to start a new run.
-- **aborted**: the runner stopped the run. Report it as terminal, with the run ID and completed
-  artifacts. A cancelled question is never an abort; it stays paused.
+- `invalid_output`: a phase returned missing, malformed, truncated, prose-only or wrongly tagged
+  output, or asked again after its answers were applied.
+- `inconsistent_analyze`: Analyze returned counts, a route or findings that do not agree.
+- `phase_error`: the phase reported an error or Copilot CLI failed. The state `interrupted` is
+  reported the same way: the phase did not finish because the run stopped.
+- `budget_exhausted`: the run reached its iteration budget; no fix is needed.
+- `consent_missing` or `consent_stale`: run Graduate again to give consent (step 2).
+- `regenerate_unconfirmed`: run Graduate again and confirm regeneration (step 3).
+- `lease_held`: another Graduate run for this feature is in progress. Report when its lease
+  expires (`lease.expires_at`), and tell the user to wait for it or stop it; an abandoned lease
+  expires on its own.
+- `state_invalid`: the graduation state cannot be read; the error names the file to delete to start
+  over.
 
-Never infer a question from prose output, assume there were no questions, or resume automatically
-without the user's answers.
+After the cause is fixed, running Graduate again continues without repeating completed phases.
+Never infer a question from prose output, assume there were no questions, or continue
+automatically without the user's answers.

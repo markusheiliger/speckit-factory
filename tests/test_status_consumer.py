@@ -271,26 +271,37 @@ with patch('shutil.which', return_value='stub-copilot'), patch('subprocess.run',
     sys.exit(runpy.run_path(sys.argv[1])['main']())
 """
         def launch(failed):
-            return subprocess.run(
+            outcome_file = self.root / "outcome.json"
+            outcome_file.unlink(missing_ok=True)
+            request = self.root / "request.json"
+            request.write_text(json.dumps({"phase": "analyze", "round": 0, "continuation": False,
+                                           "prompt": "Analyze the feature.", "outcome": str(outcome_file)}),
+                               encoding="utf-8")
+            result = subprocess.run(
                 [sys.executable, "-c", harness, str(launcher)], cwd=self.root,
-                env={**os.environ, "GRADUATE_PHASE": "analyze", "GRADUATE_ARGS": "Analyze the feature.",
+                env={**os.environ, "GRADUATE_REQUEST": str(request),
                      "GRADUATE_FEATURE": "specs/001-ready", "NATIVE_FAIL": str(int(failed)),
                      "NATIVE_RECEIPT": json.dumps(completion), "NATIVE_RESULT": json.dumps(terminal)},
                 text=True, encoding="utf-8", capture_output=True, check=False, timeout=30,
             )
+            written = json.loads(outcome_file.read_text(encoding="utf-8")) if outcome_file.exists() else None
+            return result, written
 
-        successful = launch(False)
+        successful, written = launch(False)
         self.assertEqual(successful.returncode, 0, successful.stderr)
         self.assertEqual(json.loads(successful.stdout), terminal)
+        self.assertEqual(written, terminal)
         self.assertEqual(successful.stdout.count("\n"), 1)
         self.assertIn("Verified Analyze record", successful.stderr)
         record = status._record_path(self.root, self.feature, "analyze")
         original = record.read_bytes()
         (self.feature / "tasks.md").write_bytes(b"- [ ] Changed before native failure\n")
 
-        result = launch(True)
-        self.assertEqual(result.returncode, 7, result.stderr)
-        self.assertEqual(result.stdout, "")
+        result, written = launch(True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((written["phase"], written["outcome"]), ("analyze", "error"))
+        self.assertIn("returned non-zero exit status 7", written["message"])
+        self.assertEqual(json.loads(result.stdout), written)
         self.assertIn("returned non-zero exit status 7", result.stderr)
         self.assertIn(b"**Status**: Draft", (self.feature / "spec.md").read_bytes())
         self.assertEqual(record.read_bytes(), original)

@@ -76,10 +76,19 @@ python3 -m unittest discover -s tests
 
 To run one module, add `-p test_<name>.py`.
 
-The workflow tests run a copy of `workflows/graduate.yml` with each phase launch replaced by
-`tests/graduate_dispatch.py`. They prove workflow control flow only. The launcher tests
-separately cover the JSONL outcome boundary; live Copilot behavior must still be verified in a
-consumer project.
+Graduate's tests come in three layers, none of which need Copilot:
+
+- `tests/test_graduate_controller.py` calls the controller `workflows/graduate.py` directly: every
+  transition, outcome validation rule, answer check, consent rule, lease and failure path, with an
+  injected OS identity and clock.
+- `tests/test_graduate_workflow.py` runs the shipped `workflows/graduate.yml` with the real Spec Kit
+  CLI in a disposable project. `tests/graduate_harness.py` replaces only the phase step with
+  `tests/graduate_dispatch.py`, which returns scripted phase outcomes, and drives the
+  ask-and-run loop the command performs.
+- `tests/test_graduate_phase.py` covers the phase launcher's request file and JSONL outcome
+  boundary.
+
+Live Copilot behavior must still be verified in a consumer project.
 
 `tests/test_prepare.py` runs the Prepare helper in disposable projects, including injected
 interruptions through the test-only `PREPARE_TEST_FAULT` variable, and runs the shipped

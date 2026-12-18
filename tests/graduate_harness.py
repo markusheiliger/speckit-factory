@@ -1,7 +1,8 @@
-"""Stub-workflow harness for the graduate workflow (structural evidence only).
+"""End-to-end harness for the graduate workflow with scripted phase outcomes.
 
-Derives a copy of the shipped workflow in a temporary consumer project, replaces each native
-command step with a fixture dispatcher call and runs it with the real Spec Kit CLI.
+Derives a copy of the shipped workflow in a temporary consumer project, replaces only the phase
+step with the fixture dispatcher, runs it with the real Spec Kit CLI, and calls the real
+controller (graduate.py) the way the Graduate command does.
 """
 
 from __future__ import annotations
@@ -19,9 +20,12 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-WORKFLOW = ROOT / "src" / "factory" / "workflows" / "graduate.yml"
+WORKFLOWS = ROOT / "src" / "factory" / "workflows"
+WORKFLOW = WORKFLOWS / "graduate.yml"
+CONTROLLER = WORKFLOWS / "graduate.py"
 DISPATCHER = Path(__file__).resolve().parent / "graduate_dispatch.py"
 SPECKIT_MINIMUM = (1, 4, 8)
+FEATURE = "specs/001-demo"
 
 
 def load_workflow() -> dict:
@@ -36,29 +40,24 @@ def walk_steps(steps):
             yield from walk_steps(step.get(key))
 
 
-def launcher(key: str, shell: str) -> str:
-    if shell == "cmd":
-        return f'"%GRADUATE_TEST_PYTHON%" graduate_dispatch.py {key}'
-    return f'"$GRADUATE_TEST_PYTHON" graduate_dispatch.py {key}'
+def interpreter(shell: str) -> str:
+    return '"%GRADUATE_TEST_PYTHON%"' if shell == "cmd" else '"$GRADUATE_TEST_PYTHON"'
 
 
-def _stub(steps, shell):
-    for index, step in enumerate(steps or []):
-        if "GRADUATE_PHASE" in step.get("env", {}):
-            steps[index] = {
-                "id": step["id"],
-                "type": "shell",
-                "run": launcher(step["id"], shell),
-                "env": {"GRADUATE_ARGS": step["env"]["GRADUATE_ARGS"]},
-            }
-        else:
-            for key in ("steps", "then", "else"):
-                _stub(step.get(key), shell)
-
-
-def derive_workflow(shell: str) -> dict:
+def derive_workflow(shell: str, max_iterations: int | None = None) -> dict:
+    """The shipped workflow with the phase step replaced and python3 bound to the test interpreter."""
     workflow = copy.deepcopy(load_workflow())
-    _stub(workflow["steps"], shell)
+    python = interpreter(shell)
+    for step in walk_steps(workflow["steps"]):
+        if step.get("type") != "shell":
+            continue
+        if step["id"] == "phase":
+            step["run"] = f"{python} graduate_dispatch.py"
+        else:
+            assert step["run"].startswith("python3 "), step["id"]
+            step["run"] = python + step["run"][len("python3"):]
+    if max_iterations:
+        next(s for s in workflow["steps"] if s["id"] == "drive")["max_iterations"] = max_iterations
     return workflow
 
 
@@ -91,77 +90,102 @@ def _utf8_env() -> dict:
 
 
 class GraduateRun:
-    """One temporary consumer project running the derived workflow."""
+    """One temporary consumer project, graduated by repeated workflow runs like the command does."""
 
-    def __init__(self, executable: str, fixtures: dict[str, list], shell: str | None = None, mutate=None):
+    def __init__(self, executable: str, fixtures: dict[str, list], *, consent: bool = True,
+                 shell: str | None = None, max_iterations: int | None = None, artifacts=()):
         self.executable = executable
         self.shell = shell or ("cmd" if os.name == "nt" else "sh")
         self._tmp = tempfile.TemporaryDirectory()
         self.project = Path(self._tmp.name)
         (self.project / ".specify").mkdir()
+        feature = self.project / FEATURE
+        feature.mkdir(parents=True)
+        (feature / "spec.md").write_text("# Spec\n", encoding="utf-8")
+        for name in artifacts:
+            (feature / name).write_text(f"# {name}\n", encoding="utf-8")
         self.fixtures = self.project / "fixtures"
         self.fixtures.mkdir()
+        self.queue(fixtures)
+        bundle = self.project / "skill" / "workflows"
+        bundle.mkdir(parents=True)
+        shutil.copy(CONTROLLER, bundle / "graduate.py")
         shutil.copy(DISPATCHER, self.project / "graduate_dispatch.py")
-        for key, queue in fixtures.items():
-            (self.fixtures / f"{key}.json").write_text(json.dumps(queue), encoding="utf-8")
-        self.workflow = self.project / "graduate.yml"
-        derived = derive_workflow(self.shell)
-        if mutate is not None:
-            mutate(derived)
-        self.workflow.write_text(yaml.safe_dump(derived, sort_keys=False, width=10000), encoding="utf-8")
-        self.run_id: str | None = None
+        self.workflow = bundle / "graduate.yml"
+        self.workflow.write_text(
+            yaml.safe_dump(derive_workflow(self.shell, max_iterations), sort_keys=False, width=10000),
+            encoding="utf-8")
         self.result: dict = {}
+        self.runs: list[dict] = []
+        if consent:
+            self.controller("consent", "grant")
 
     def close(self):
         self._tmp.cleanup()
 
-    def _env(self) -> dict:
-        return {**_utf8_env(), "GRADUATE_TEST_PYTHON": sys.executable,
-                "GRADUATE_FIXTURES": str(self.fixtures)}
+    def queue(self, fixtures: dict[str, list]) -> None:
+        for phase, items in fixtures.items():
+            path = self.fixtures / f"{phase}.json"
+            existing = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
+            path.write_text(json.dumps(existing + list(items)), encoding="utf-8")
 
-    def _invoke(self, args: list[str]) -> dict:
+    def _env(self, extra: dict | None = None) -> dict:
+        return {**_utf8_env(), "GRADUATE_TEST_PYTHON": sys.executable,
+                "GRADUATE_FIXTURES": str(self.fixtures), **(extra or {})}
+
+    def controller(self, *args: str, check: bool = True, env: dict | None = None) -> dict:
+        proc = subprocess.run([sys.executable, str(CONTROLLER), *args], input="", capture_output=True,
+                              text=True, encoding="utf-8", cwd=self.project, env=self._env(env), timeout=60)
+        result = json.loads(proc.stdout)
+        if check and proc.returncode:
+            raise AssertionError(f"controller {args} failed: {result}")
+        return result
+
+    def start(self, holder: str = "", env: dict | None = None, **inputs: str) -> dict:
+        """One `specify workflow run`, as the command starts it."""
+        args = ["workflow", "run", str(self.workflow), "--input", f"feature={FEATURE}"]
+        if holder:
+            args += ["--input", f"holder={holder}"]
+        for key, value in inputs.items():
+            args += ["--input", f"{key}={value}"]
         proc = subprocess.run([self.executable, *args, "--json"], input="", capture_output=True,
                               text=True, encoding="utf-8", errors="replace",
-                              cwd=self.project, env=self._env(), timeout=600)
+                              cwd=self.project, env=self._env(env), timeout=600)
         try:
             self.result = json.loads(proc.stdout)
         except json.JSONDecodeError as exc:
             raise AssertionError(
                 f"specify returned no JSON (exit {proc.returncode}): {proc.stdout}\n{proc.stderr}") from exc
-        self.run_id = self.result.get("run_id", self.run_id)
+        self.runs.append(self.result)
+        if holder and self.result.get("status") != "completed":
+            self.controller("end", "--feature", FEATURE, "--holder", holder, check=False)
         return self.result
 
-    def start(self, feature: str = "specs/001-demo", **inputs: str) -> dict:
-        args = ["workflow", "run", str(self.workflow), "--input", f"feature={feature}"]
-        for key, value in inputs.items():
-            args += ["--input", f"{key}={value}"]
-        return self._invoke(args)
+    def status(self) -> dict:
+        return self.controller("status", "--feature", FEATURE)
 
-    def status_report(self) -> dict:
-        proc = subprocess.run([self.executable, "workflow", "status", self.run_id, "--json"], input="",
-                              capture_output=True, text=True, encoding="utf-8", errors="replace",
-                              cwd=self.project, env=self._env(), timeout=120)
-        return json.loads(proc.stdout)
+    def answer(self, answers: dict, check: bool = True) -> dict:
+        payload = json.dumps({"answers": answers}, ensure_ascii=False)
+        return self.controller("answer", "--feature", FEATURE, "--payload", payload, check=check)
 
-    def resume(self, **inputs: str) -> dict:
-        args = ["workflow", "resume", self.run_id]
-        for key, value in inputs.items():
-            args += ["--input", f"{key}={value}"]
-        return self._invoke(args)
+    def graduate(self, answers=None, limit: int = 40, **inputs: str) -> dict:
+        """Run and answer until the graduation stops, as the command does.
 
-    def answer(self, gate: str, answers_input: str, answers: dict) -> dict:
-        payload = json.dumps({"gate": gate, "answers": answers}, ensure_ascii=False)
-        return self.resume(**{gate: "approve", answers_input: payload})
-
-    @property
-    def status(self) -> str:
-        return self.result.get("status")
-
-    @property
-    def pending_gate(self) -> str | None:
-        step = self.result.get("current_step_id") or ""
-        parts = step.split(":")
-        return parts[1] if len(parts) == 3 else step or None
+        `answers` maps a phase to a list of answer dicts used in order; without one, questions stay
+        pending and the loop stops.
+        """
+        queues = {phase: list(items) for phase, items in (answers or {}).items()}
+        for attempt in range(limit):
+            self.start(holder=f"run-{len(self.runs)}", **inputs)
+            inputs = {}
+            status = self.status()
+            if status["state"] != "waiting":
+                return status
+            pending = status["pending"]
+            if not queues.get(pending["phase"]):
+                return status
+            self.answer(queues[pending["phase"]].pop(0))
+        raise AssertionError("graduation did not stop")
 
     def dispatches(self) -> list[dict]:
         log = self.fixtures / "dispatch.log"
@@ -173,8 +197,6 @@ class GraduateRun:
         return [entry["key"] for entry in self.dispatches()]
 
     def state(self) -> dict:
-        path = self.project / ".specify" / "workflows" / "runs" / self.run_id / "state.json"
-        return json.loads(path.read_text(encoding="utf-8"))
-
-    def step_ran(self, step_id: str) -> bool:
-        return step_id in self.state()["step_results"]
+        folders = list((self.project / ".specify" / "factory" / "local" / "graduate").glob("*/state.json"))
+        assert len(folders) == 1, folders
+        return json.loads(folders[0].read_text(encoding="utf-8"))

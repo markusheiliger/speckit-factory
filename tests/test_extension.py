@@ -9,7 +9,6 @@ from graduate_harness import load_workflow, walk_steps
 
 ROOT = Path(__file__).resolve().parents[1]
 EXTENSION = ROOT / "src" / "factory"
-POOLS = {"clarify": 5, "fix_spec": 5, "plan": 6, "tasks": 6, "analyze": 6}
 
 
 def manifest():
@@ -193,7 +192,8 @@ class GraduateManifestTests(unittest.TestCase):
         data = manifest()
         graduate = next(c for c in data["provides"]["commands"] if c["name"] == "speckit.factory.graduate")
         self.assertEqual(graduate["file"], "commands/graduate.md")
-        self.assertEqual(graduate["resources"], ["workflows/graduate.yml", "workflows/phase.py"])
+        self.assertEqual(graduate["resources"],
+                         ["workflows/graduate.yml", "workflows/graduate.py", "workflows/phase.py"])
         self.assertEqual(set(data["requires"]["commands"]),
                          {"speckit.clarify", "speckit.plan", "speckit.tasks", "speckit.analyze"})
         self.assertIn({"name": "copilot", "required": True}, data["requires"]["tools"])
@@ -205,116 +205,90 @@ class GraduateWorkflowStructureTests(unittest.TestCase):
         self.workflow = load_workflow()
         self.steps = steps_by_id(self.workflow["steps"])
 
-    def test_both_loops_allow_six_iterations(self):
-        for loop in ("clarify_loop", "graduate_loop"):
-            self.assertEqual(self.steps[loop]["type"], "do-while")
-            self.assertEqual(self.steps[loop]["max_iterations"], 6)
+    def test_workflow_has_no_gates_and_no_answer_inputs(self):
+        self.assertFalse([s for s in walk_steps(self.workflow["steps"]) if s.get("type") == "gate"])
+        self.assertEqual(set(self.workflow["inputs"]), {"feature", "regenerate", "holder"})
+        self.assertTrue(self.workflow["inputs"]["feature"]["required"])
 
-    def test_graduate_loop_phase_order_and_guards(self):
-        body = self.steps["graduate_loop"]["steps"]
-        self.assertEqual([s["id"] for s in body],
-                         ["fix_spec_round", "plan_round", "tasks", "tasks_check", "tasks_decision",
-                          "analyze", "analyze_check", "analyze_decision", "validate_analyze"])
-        fix_guard = self.steps["fix_spec_round"]["condition"]
-        self.assertTrue(fix_guard.startswith("{{ (steps.analyze.output.stdout != None) and"))
-        self.assertIn("'clarify'", fix_guard)
-        plan_guard = self.steps["plan_round"]["condition"]
-        self.assertTrue(plan_guard.startswith("{{ (steps.analyze.output.stdout == None) or"))
-        self.assertIn("['clarify', 'plan']", plan_guard)
+    def test_controller_loop_shape(self):
+        self.assertEqual([s["id"] for s in self.workflow["steps"]], ["begin", "drive", "end"])
+        drive = self.steps["drive"]
+        self.assertEqual((drive["type"], drive["max_iterations"]), ("do-while", 64))
+        self.assertEqual([s["id"] for s in drive["steps"]], ["decide", "run"])
+        self.assertEqual([s["id"] for s in self.steps["run"]["then"]], ["phase", "record"])
+        phase_test = "{{ steps.decide.output.data.action == 'phase' }}"
+        self.assertEqual(drive["condition"], phase_test)
+        self.assertEqual(self.steps["run"]["condition"], phase_test)
 
-    def test_route_and_loop_reads_select_continuation_only_for_analyze_decisions(self):
-        decision = "(([steps.analyze.output.stdout | from_json] | map('outcome')) == ['decision'])"
-        for step_id in ("fix_spec_round", "plan_round", "validate_analyze"):
-            condition = self.steps[step_id]["condition"]
-            self.assertIn(f"({decision} and", condition)
-            self.assertIn(f"((not {decision}) and", condition)
-        self.assertIn(f"({decision} and", self.steps["graduate_loop"]["condition"])
+    def test_controller_steps_run_the_bundled_controller(self):
+        for step_id, subcommand in (("begin", "begin"), ("decide", "next"), ("record", "record"), ("end", "end")):
+            step = self.steps[step_id]
+            self.assertEqual(step["type"], "shell")
+            self.assertIn(f"sys.argv=['graduate.py','{subcommand}']", step["run"])
+            self.assertIn("SPECKIT_WORKFLOW_DIR", step["run"])
+            self.assertEqual(step["output_format"], "json")
+            self.assertEqual(step["env"]["GRADUATE_FEATURE"], "{{ inputs.feature }}")
+        for step_id in ("decide", "record", "end"):
+            self.assertEqual(self.steps[step_id]["env"]["GRADUATE_HOLDER"], "{{ steps.begin.output.data.holder }}")
+        self.assertEqual(self.steps["begin"]["env"]["GRADUATE_HOLDER"], "{{ inputs.holder }}")
+        self.assertEqual(self.steps["begin"]["env"]["GRADUATE_REGENERATE"], "{{ inputs.regenerate }}")
 
-    def test_validate_analyze_is_last_and_fails_closed(self):
-        body = self.steps["graduate_loop"]["steps"]
-        validate = body[-1]
-        self.assertEqual(validate["id"], "validate_analyze")
-        self.assertEqual(validate["then"], [])
-        self.assertEqual([s["id"] for s in validate["else"]], ["analyze_invalid"])
-        self.assertTrue(validate["else"][0]["run"].endswith("&& exit 1"))
-
-    def test_non_phase_shell_steps_only_echo_and_exit(self):
-        for step in walk_steps(self.workflow["steps"]):
-            if step.get("type") == "shell" and "GRADUATE_PHASE" not in step.get("env", {}):
-                for part in step["run"].split("&&"):
-                    self.assertRegex(part.strip(), r"^(echo [^\"'|<>%$`^&]*|exit 1)$", step["id"])
-
-    def test_native_phases_use_the_bundled_launcher(self):
-        commands = [s for s in walk_steps(self.workflow["steps"]) if "GRADUATE_PHASE" in s.get("env", {})]
-        self.assertEqual({s["env"]["GRADUATE_PHASE"] for s in commands},
-                         {"clarify", "plan", "tasks", "analyze"})
-        self.assertTrue(all(s["type"] == "shell" and "phase.py" in s["run"] for s in commands))
-        self.assertTrue(all(s["env"]["GRADUATE_FEATURE"] == "{{ inputs.feature }}" for s in commands))
-
-
-class GraduateGatePoolTests(unittest.TestCase):
-    def setUp(self):
-        self.workflow = load_workflow()
-        self.gates = [s for s in walk_steps(self.workflow["steps"]) if s.get("type") == "gate"]
-
-    def test_pools_have_28_single_use_gates_bound_to_empty_inputs(self):
-        ids = [gate["id"] for gate in self.gates]
-        self.assertEqual(len(ids), 28)
-        self.assertEqual(len(set(ids)), 28)
-        expected = {f"{site}_verdict_{n}" for site, size in POOLS.items() for n in range(1, size + 1)}
-        self.assertEqual(set(ids), expected)
-        inputs = self.workflow["inputs"]
-        for gate in self.gates:
-            self.assertEqual(gate["verdict_input"], gate["id"])
-            self.assertEqual(inputs[gate["id"]], {"type": "string", "default": ""})
-        for site in POOLS:
-            self.assertEqual(inputs[f"{site}_answers"], {"type": "string", "default": ""})
-
-    def test_pool_chains_check_gates_in_ascending_order(self):
-        steps = steps_by_id(self.workflow["steps"])
-        for site, size in POOLS.items():
-            node = steps[f"{site}_pick_1"]
-            for n in range(1, size + 1):
-                self.assertEqual(node["condition"], f"{{{{ steps.{site}_verdict_{n}.output.choice != 'approve' }}}}")
-                self.assertEqual(node["then"][0]["id"], f"{site}_verdict_{n}")
-                if n < size:
-                    node = node["else"][0]
-            self.assertIn(node["else"][0]["id"], {"clarify_limit", f"{site}_exhausted"})
-
-    def test_continuations_read_only_their_own_answers(self):
-        continuations = {"clarify_apply": "clarify", "fix_spec_apply": "fix_spec", "plan_continue": "plan",
-                         "tasks_continue": "tasks", "analyze_continue": "analyze"}
-        for step in walk_steps(self.workflow["steps"]):
-            if "GRADUATE_PHASE" not in step.get("env", {}):
-                continue
-            used = set(re.findall(r"inputs\.(\w+)_answers", step["env"]["GRADUATE_ARGS"]))
-            expected = {continuations[step["id"]]} if step["id"] in continuations else set()
-            self.assertEqual(used, expected, step["id"])
+    def test_phase_step_uses_the_bundled_launcher_with_a_request_file(self):
+        phase = self.steps["phase"]
+        self.assertIn("'phase.py'", phase["run"])
+        self.assertEqual(phase["env"], {"GRADUATE_REQUEST": "{{ steps.decide.output.data.request }}",
+                                        "GRADUATE_FEATURE": "{{ inputs.feature }}"})
+        self.assertGreaterEqual(phase["timeout"], 610)
 
 
 class GraduateSkillInstructionTests(unittest.TestCase):
-    """Static prompt checks only; live Copilot behavior is verified in the consumer project (T018)."""
+    """Static prompt checks only; live Copilot behavior is verified in a disposable consumer project."""
 
     def setUp(self):
         text = (EXTENSION / "commands" / "graduate.md").read_text(encoding="utf-8")
         self.skill = " ".join(text.split())
 
-    def test_skill_instructions_cover_preflight_consent_and_recovery(self):
+    def test_skill_instructions_cover_preflight_and_the_run_loop(self):
         for phrase in (
             "`integration` to be `copilot`",
             "`integration_settings.copilot.parsed_options.skills` to be `true`",
             "workflows/graduate.yml",
+            "workflows/graduate.py",
             "Never use a copy under `.specify/`",
             "copilot --version",
-            "Start only after their explicit consent",
             "confirm that Graduate may regenerate them",
-            "send neither a verdict nor a resume",
-            "The run stays paused at the same gate",
-            "Report it as terminal",
+            "--input regenerate=confirmed",
+            "--input holder=<token>",
+            "Show every question's `prompt` and `choices` unchanged",
+            "Record the answers only when every question has a valid answer",
             "Readiness is **unknown**, never ready",
-            "`validate_analyze` / `analyze_invalid`",
             "**not ready (clarification)**",
-            "Never pick `analyze_continue` only because it exists",
+            "**not ready (findings)**",
+            "Invocation mode: graduate-finalization",
+        ):
+            self.assertIn(phrase, self.skill)
+        for retired in ("specify workflow resume", "_verdict_", "--yolo"):
+            self.assertNotIn(retired, self.skill)
+
+    def test_skill_instructions_cover_consent_and_revocation(self):
+        for phrase in (
+            "consent status",
+            "Show the consent `text` unchanged",
+            "Ask once",
+            "consent grant",
+            "If the user declines, record nothing and run nothing",
+            "revoke-consent",
+            "consent revoke",
+        ):
+            self.assertIn(phrase, self.skill)
+
+    def test_skill_instructions_cover_recovery(self):
+        for phrase in (
+            "`lease_held`",
+            "when its lease expires",
+            "`interrupted`",
+            "release the lease",
+            "continues without repeating completed phases",
         ):
             self.assertIn(phrase, self.skill)
 

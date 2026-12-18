@@ -10,8 +10,8 @@ extension:
   license: "MIT"
 
 requires:
-  # Verified for the graduate workflow: local YAML runs, do-while, gate verdict inputs,
-  # command capture, shell env bindings, expression filters and resume --input.
+  # Verified for the graduate workflow: local YAML runs, do-while, if, shell steps with
+  # output_format json, env bindings and SPECKIT_WORKFLOW_DIR.
   speckit_version: ">=1.4.8"
   tools:
     # Copilot is required by Graduate only; Prepare's shell workflow runs without it.
@@ -32,6 +32,7 @@ provides:
       description: "Drive an existing feature specification to ready-to-implement."
       resources:
         - "workflows/graduate.yml"
+        - "workflows/graduate.py"
         - "workflows/phase.py"
     - name: "speckit.factory.timestamp"
       file: "commands/timestamp.md"

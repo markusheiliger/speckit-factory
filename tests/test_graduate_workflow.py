@@ -1,330 +1,398 @@
-"""Stub-outcome tests for the graduate workflow (structural evidence, not live Copilot evidence)."""
+"""End-to-end tests: the shipped graduate workflow with scripted phase outcomes (no Copilot).
+
+Spec 001 readiness scenarios and their equivalents here (SC-006):
+- clear first Analyze -> ready: RoutingTests.test_clear_first_pass_is_ready
+- plan / tasks / clarify routes rerun the following phases: RoutingTests.test_each_route_*
+- findings reach the routed phase: RoutingTests.test_findings_reach_the_routed_phase
+- persistent HIGH after the remediation limit -> not ready (findings): LimitTests.test_remediation_limit
+- invalid Analyze counts or route -> failed, readiness unknown: FailureTests.test_inconsistent_analyze_*
+- progress text before the JSON result -> failed: FailureTests.test_malformed_output_at_every_phase
+- Clarify repeats rounds; Clarify limit -> not ready (clarification): QuestionTests, LimitTests
+- every phase asks and continues with the exact answers: QuestionTests.test_each_phase_asks_and_continues
+- cancelled decision stays pending: QuestionTests.test_unanswered_questions_stay_pending
+- second decision from a continuation -> failed: FailureTests.test_continuation_that_asks_again
+- unusable phase results block dependent phases: FailureTests.test_malformed_output_at_every_phase
+Spec 001's gate-pool exhaustion cases have no equivalent: the redesign has no gate pools.
+"""
 
 import json
 import os
-import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 import yaml
 
-from graduate_harness import DISPATCHER, GraduateRun, launcher, require_speckit
+from graduate_harness import FEATURE, GraduateRun, require_speckit
 
 CLARIFY_DONE = {"phase": "clarify", "outcome": "complete"}
 PLAN_DONE = {"phase": "plan", "outcome": "complete"}
 TASKS_DONE = {"phase": "tasks", "outcome": "complete"}
 
 
-def question(phase, qid="q1", choices=None):
+def question(phase, qid="q1", choices=("A", "B")):
     item = {"id": qid, "prompt": f"{phase} question {qid}?"}
     if choices:
-        item["choices"] = choices
+        item["choices"] = list(choices)
     return {"phase": phase, "outcome": "decision", "questions": [item]}
 
 
-def analysis(critical=0, high=0, route="none", missing=(), **overrides):
-    outcome = {"phase": "analyze", "outcome": "complete", "critical": critical, "high": high,
-               "medium": 0, "low": 0, "route": route, "findings": [], "report": "report"}
+def finding(artifact, severity="HIGH"):
+    return {"id": f"{artifact}-{severity}", "severity": severity, "artifact": artifact, "summary": f"{artifact} gap"}
+
+
+def analysis(*findings, medium=0, low=0, **overrides):
+    route = next((r for a, r in (("spec", "clarify"), ("plan", "plan"), ("tasks", "tasks"))
+                  if any(f["artifact"] == a for f in findings)), "none")
+    outcome = {"phase": "analyze", "outcome": "complete",
+               "critical": sum(f["severity"] == "CRITICAL" for f in findings),
+               "high": sum(f["severity"] == "HIGH" for f in findings), "medium": medium, "low": low,
+               "route": route, "findings": list(findings), "report": "report"}
     outcome.update(overrides)
-    for key in missing:
-        outcome.pop(key)
     return outcome
 
 
 CLEAR = analysis()
-
-
-def answers_payload(args):
-    start = args.index("The user's answers payload is ") + len("The user's answers payload is ")
-    end = args.index(". Use each answer exactly as given.")
-    return json.loads(args[start:end])
+FIRST_PASS = {"clarify": [CLARIFY_DONE], "plan": [PLAN_DONE], "tasks": [TASKS_DONE], "analyze": [CLEAR]}
 
 
 class WorkflowTestCase(unittest.TestCase):
     def setUp(self):
         self.executable = require_speckit(self)
 
-    def run_with(self, fixtures, **inputs):
-        run = GraduateRun(self.executable, fixtures)
+    def project(self, fixtures, **options):
+        run = GraduateRun(self.executable, fixtures, **options)
         self.addCleanup(run.close)
-        run.start(**inputs)
         return run
 
-
-class FixtureLauncherTests(unittest.TestCase):
-    PAYLOADS = [
-        {"text": "quote \" and 'single' & | < > % $HOME `x` ^", "nl": "a\nb"},
-        {"text": "ünïcødé ✓", "spaces": "  doubled  spaces  "},
-    ]
-
-    def _dispatch_twice(self, shell, shell_cmd):
-        with tempfile.TemporaryDirectory() as tmp:
-            project = Path(tmp)
-            shutil.copy(DISPATCHER, project / "graduate_dispatch.py")
-            fixtures = project / "fixtures"
-            fixtures.mkdir()
-            (fixtures / "plan.json").write_text(json.dumps(self.PAYLOADS), encoding="utf-8")
-            env = {**os.environ, "GRADUATE_TEST_PYTHON": sys.executable, "GRADUATE_FIXTURES": str(fixtures)}
-            outputs = []
-            for _ in self.PAYLOADS:
-                command = launcher("plan", shell)
-                if shell == "cmd":
-                    proc = subprocess.run(command, shell=True, cwd=project, env=env, capture_output=True)
-                else:
-                    proc = subprocess.run(shell_cmd + [command], cwd=project, env=env, capture_output=True)
-                self.assertEqual(proc.returncode, 0, proc.stderr)
-                outputs.append(json.loads(proc.stdout.decode("ascii")))
-            log = [json.loads(line) for line in (fixtures / "dispatch.log").read_text(encoding="utf-8").splitlines()]
-            return outputs, [entry["index"] for entry in log]
-
-    def test_cmd_launcher_preserves_json_in_order(self):
-        if os.name != "nt":
-            self.skipTest("cmd is only available on Windows")
-        outputs, order = self._dispatch_twice("cmd", [])
-        self.assertEqual(outputs, self.PAYLOADS)
-        self.assertEqual(order, [0, 1])
-
-    def test_sh_launcher_preserves_json_in_order(self):
-        sh = shutil.which("sh") or r"C:\Program Files\Git\bin\sh.exe"
-        if not Path(sh).exists() and shutil.which(sh) is None:
-            self.skipTest("no POSIX sh found")
-        outputs, order = self._dispatch_twice("sh", [sh, "-c"])
-        self.assertEqual(outputs, self.PAYLOADS)
-        self.assertEqual(order, [0, 1])
-
-    def test_exhausted_fixture_queue_fails(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            fixtures = Path(tmp)
-            (fixtures / "plan.json").write_text("[]", encoding="utf-8")
-            proc = subprocess.run([sys.executable, str(DISPATCHER), "plan"], capture_output=True,
-                                  env={**os.environ, "GRADUATE_FIXTURES": tmp})
-            self.assertEqual(proc.returncode, 3)
+    def until_done(self, run, answers=None, attempts=40):
+        """Run Graduate again and again, as a user would after failures, until a result is reached."""
+        for _ in range(attempts):
+            status = run.graduate(answers)
+            if status["state"] == "done":
+                return status
+        self.fail(f"graduation did not finish: {run.status()}")
 
 
 class RoutingTests(WorkflowTestCase):
-    def test_clear_first_analyze_completes_without_remediation(self):
-        run = self.run_with({"clarify_discover": [CLARIFY_DONE], "plan": [PLAN_DONE], "tasks": [TASKS_DONE],
-                             "analyze": [CLEAR]})
-        self.assertEqual(run.status, "completed")
-        self.assertEqual(run.keys(), ["clarify_discover", "plan", "tasks", "analyze"])
-        self.assertFalse(run.step_ran("fix_spec_discover"))
+    def test_clear_first_pass_is_ready(self):
+        run = self.project({**FIRST_PASS, "analyze": [analysis(medium=2, low=1)]})
+        status = run.graduate()
+        self.assertEqual((status["state"], status["result"]), ("done", "ready"))
+        self.assertEqual((status["analyze"]["medium"], status["analyze"]["low"]), (2, 1))
+        self.assertEqual(run.keys(), ["clarify", "plan", "tasks", "analyze"])
+        self.assertEqual(len(run.runs), 1)
 
-    def test_plan_route_reruns_plan_tasks_and_analyze(self):
-        run = self.run_with({"clarify_discover": [CLARIFY_DONE], "plan": [PLAN_DONE] * 2,
-                             "tasks": [TASKS_DONE] * 2, "analyze": [analysis(0, 1, "plan"), CLEAR]})
-        self.assertEqual(run.status, "completed")
-        self.assertEqual(run.keys(), ["clarify_discover", "plan", "tasks", "analyze", "plan", "tasks", "analyze"])
+    def test_each_route_reruns_the_following_phases(self):
+        cases = {
+            "spec": ["clarify", "plan", "tasks", "analyze", "clarify", "plan", "tasks", "analyze"],
+            "plan": ["clarify", "plan", "tasks", "analyze", "plan", "tasks", "analyze"],
+            "tasks": ["clarify", "plan", "tasks", "analyze", "tasks", "analyze"],
+        }
+        for artifact, expected in cases.items():
+            with self.subTest(artifact):
+                run = self.project({"clarify": [CLARIFY_DONE] * 2, "plan": [PLAN_DONE] * 2,
+                                    "tasks": [TASKS_DONE] * 2, "analyze": [analysis(finding(artifact)), CLEAR]})
+                self.assertEqual(run.graduate()["result"], "ready")
+                self.assertEqual(run.keys(), expected)
+                self.assertEqual([d["round"] for d in run.dispatches()][4:], [1] * (len(expected) - 4))
 
-    def test_tasks_route_reruns_only_tasks_and_analyze(self):
-        run = self.run_with({"clarify_discover": [CLARIFY_DONE], "plan": [PLAN_DONE],
-                             "tasks": [TASKS_DONE] * 2, "analyze": [analysis(1, 0, "tasks"), CLEAR]})
-        self.assertEqual(run.status, "completed")
-        self.assertEqual(run.keys(), ["clarify_discover", "plan", "tasks", "analyze", "tasks", "analyze"])
-
-    def test_clarify_route_runs_fix_step_then_plan_tasks_and_analyze(self):
-        run = self.run_with({"clarify_discover": [CLARIFY_DONE], "fix_spec_discover": [CLARIFY_DONE],
-                             "fix_spec_update": [CLARIFY_DONE], "plan": [PLAN_DONE] * 2,
-                             "tasks": [TASKS_DONE] * 2, "analyze": [analysis(0, 2, "clarify"), CLEAR]})
-        self.assertEqual(run.status, "completed")
-        self.assertEqual(run.keys(), ["clarify_discover", "plan", "tasks", "analyze", "fix_spec_discover",
-                                      "fix_spec_update", "plan", "tasks", "analyze"])
+    def test_mixed_findings_restart_at_the_earliest_artifact(self):
+        run = self.project({"clarify": [CLARIFY_DONE], "plan": [PLAN_DONE] * 2, "tasks": [TASKS_DONE] * 2,
+                            "analyze": [analysis(finding("tasks", "CRITICAL"), finding("plan")), CLEAR]})
+        self.assertEqual(run.graduate()["result"], "ready")
+        self.assertEqual(run.keys()[4:], ["plan", "tasks", "analyze"])
 
     def test_findings_reach_the_routed_phase(self):
-        finding = {"id": "C1", "severity": "HIGH", "artifact": "tasks", "summary": "gap"}
-        run = self.run_with({"clarify_discover": [CLARIFY_DONE], "plan": [PLAN_DONE],
-                             "tasks": [TASKS_DONE] * 2,
-                             "analyze": [analysis(0, 1, "tasks", findings=[finding]), CLEAR]})
-        self.assertEqual(run.status, "completed")
-        self.assertIn('"summary": "gap"', run.dispatches()[4]["args"])
+        run = self.project({"clarify": [CLARIFY_DONE], "plan": [PLAN_DONE], "tasks": [TASKS_DONE] * 2,
+                            "analyze": [analysis(finding("tasks")), CLEAR]})
+        run.graduate()
+        self.assertIn('"summary":"tasks gap"', run.dispatches()[4]["args"])
 
-    def test_persistent_high_stops_after_six_iterations_still_blocking(self):
-        blocking = analysis(0, 1, "tasks")
-        run = self.run_with({"clarify_discover": [CLARIFY_DONE], "plan": [PLAN_DONE],
-                             "tasks": [TASKS_DONE] * 6, "analyze": [blocking] * 6})
-        self.assertEqual(run.status, "completed")
-        self.assertEqual(run.keys().count("analyze"), 6)
-        latest = json.loads(run.state()["step_results"]["analyze"]["output"]["stdout"])
-        self.assertEqual(latest["high"], 1)
-
-
-class AnalyzeValidationTests(WorkflowTestCase):
-    INVALID = {
-        "missing critical": analysis(missing=["critical"]),
-        "missing high": analysis(missing=["high"]),
-        "string count": analysis("1", 0, "plan"),
-        "negative count": analysis(0, -1, "plan"),
-        "float count": analysis(0, 1.0, "plan"),
-        "boolean count": analysis(0, True, "plan"),
-        "null count": analysis(0, None),
-        "list count": analysis(0, [1], "plan"),
-        "object count": analysis(0, {"n": 1}, "plan"),
-        "unknown route": analysis(0, 1, "design"),
-        "none route with blocking counts": analysis(1, 0, "none"),
-        "blocking route with zero counts": analysis(0, 0, "plan"),
-    }
-
-    def test_every_invalid_outcome_fails_at_validate_analyze(self):
-        for name, outcome in self.INVALID.items():
-            with self.subTest(name):
-                run = self.run_with({"clarify_discover": [CLARIFY_DONE], "plan": [PLAN_DONE],
-                                     "tasks": [TASKS_DONE], "analyze": [outcome]})
-                self.assertEqual(run.status, "failed")
-                self.assertTrue(run.step_ran("analyze_invalid"))
-                self.assertEqual(run.keys(), ["clarify_discover", "plan", "tasks", "analyze"])
-
-    def test_progress_text_before_json_fails(self):
-        raw = {"raw": "Analyzing...\n" + json.dumps(CLEAR)}
-        run = self.run_with({"clarify_discover": [CLARIFY_DONE], "plan": [PLAN_DONE], "tasks": [TASKS_DONE],
-                             "analyze": [raw]})
-        self.assertEqual(run.status, "failed")
-        self.assertEqual(run.keys(), ["clarify_discover", "plan", "tasks", "analyze"])
+    def test_remediation_clarify_runs_its_own_question_loop(self):
+        run = self.project({"clarify": [CLARIFY_DONE, question("clarify"), CLARIFY_DONE, CLARIFY_DONE],
+                            "plan": [PLAN_DONE] * 2, "tasks": [TASKS_DONE] * 2,
+                            "analyze": [analysis(finding("spec")), CLEAR]})
+        status = run.graduate({"clarify": [{"q1": "B"}]})
+        self.assertEqual(status["result"], "ready")
+        clarify = [d for d in run.dispatches() if d["key"] == "clarify"]
+        self.assertEqual([(d["round"], d["continuation"]) for d in clarify],
+                         [(0, False), (1, False), (1, True), (1, False)])
+        self.assertIn("spec gap", clarify[1]["args"])
 
 
-class DecisionTests(WorkflowTestCase):
-    def test_clarify_repeats_rounds_on_fresh_gates(self):
-        run = self.run_with({"clarify_discover": [question("clarify")] * 3 + [CLARIFY_DONE],
-                             "clarify_apply": [CLARIFY_DONE] * 3, "plan": [PLAN_DONE], "tasks": [TASKS_DONE],
-                             "analyze": [CLEAR]})
-        run_id = run.run_id
-        for n in (1, 2, 3):
-            self.assertEqual((run.status, run.pending_gate, run.run_id), ("paused", f"clarify_verdict_{n}", run_id))
-            run.answer(f"clarify_verdict_{n}", "clarify_answers", {"q1": f"answer {n}"})
-        self.assertEqual(run.status, "completed")
-        applied = [answers_payload(d["args"]) for d in run.dispatches() if d["key"] == "clarify_apply"]
-        self.assertEqual([p["gate"] for p in applied], ["clarify_verdict_1", "clarify_verdict_2", "clarify_verdict_3"])
+class QuestionTests(WorkflowTestCase):
+    def test_clarify_rounds_apply_each_answer_before_the_next_check(self):
+        run = self.project({**FIRST_PASS, "clarify": [question("clarify", "a"), CLARIFY_DONE,
+                                                      question("clarify", "b"), CLARIFY_DONE, CLARIFY_DONE]})
+        status = run.graduate({"clarify": [{"a": "A"}, {"b": "B"}]})
+        self.assertEqual(status["result"], "ready")
+        self.assertEqual(status["clarify_answered"], 2)
+        clarify = [d for d in run.dispatches() if d["key"] == "clarify"]
+        self.assertEqual([d["continuation"] for d in clarify], [False, True, False, True, False])
+        self.assertIn('"answers":{"a":"A"}', clarify[1]["args"])
+        self.assertIn('"answers":{"b":"B"}', clarify[3]["args"])
+        self.assertEqual(run.keys()[5:], ["plan", "tasks", "analyze"])
 
-    def test_clarify_limit_completes_without_planning(self):
-        run = self.run_with({"clarify_discover": [question("clarify")] * 6, "clarify_apply": [CLARIFY_DONE] * 5})
-        for n in range(1, 6):
-            self.assertEqual(run.pending_gate, f"clarify_verdict_{n}")
-            run.answer(f"clarify_verdict_{n}", "clarify_answers", {"q1": "yes"})
-        self.assertEqual(run.status, "completed")
-        self.assertTrue(run.step_ran("clarify_limit"))
+    def test_each_phase_asks_and_continues_with_the_exact_answers(self):
+        text = "  A=B & 'quoted' \"x\" | < > % $HOME ^\nnext  line ünï ✓  "
+        answers = {"choice": "Remote", "text": text}
+        ask_ids = [{"id": "choice", "prompt": "Store?", "choices": ["Local", "Remote"]},
+                   {"id": "text", "prompt": "Notes?"}]
+        done = {"plan": PLAN_DONE, "tasks": TASKS_DONE, "analyze": CLEAR}
+        for phase in ("plan", "tasks", "analyze"):
+            for remediation in (False, True):
+                with self.subTest(phase=phase, remediation=remediation):
+                    ask = {"phase": phase, "outcome": "decision", "questions": ask_ids}
+                    order = ["clarify", "plan", "tasks", "analyze"]
+                    fixtures = {"clarify": [CLARIFY_DONE], "plan": [PLAN_DONE], "tasks": [TASKS_DONE],
+                                "analyze": [CLEAR]}
+                    if remediation:
+                        fixtures["analyze"] = [analysis(finding("plan")), CLEAR]
+                        fixtures["plan"].append(PLAN_DONE)
+                        fixtures["tasks"].append(TASKS_DONE)
+                        order += ["plan", "tasks", "analyze"]
+                    fixtures[phase][-1:] = [ask, done[phase]]
+                    last = len(order) - 1 - order[::-1].index(phase)
+                    expected = order[:last + 1] + [phase] + order[last + 1:]
+                    run = self.project(fixtures)
+                    status = run.graduate({phase: [answers]})
+                    self.assertEqual(status["result"], "ready", status)
+                    self.assertEqual(run.keys(), expected)
+                    continuation = run.dispatches()[last + 1]
+                    self.assertTrue(continuation["continuation"])
+                    self.assertEqual(continuation["round"], 1 if remediation else 0)
+                    self.assertIn(json.dumps({"answers": answers}, ensure_ascii=False, separators=(",", ":")),
+                                  continuation["args"])
+                    self.assertIn(json.dumps(ask_ids, ensure_ascii=False, separators=(",", ":")),
+                                  continuation["args"])
+
+    def test_questions_are_shown_unchanged(self):
+        ask = {"phase": "plan", "outcome": "decision", "questions": [
+            {"id": "x 1", "prompt": "  Keep **this** ünï ✓ exactly?  ", "choices": [" yes ", "No"]}]}
+        run = self.project({**FIRST_PASS, "plan": [ask]})
+        status = run.graduate()
+        self.assertEqual(status["state"], "waiting")
+        self.assertEqual(status["pending"]["questions"], ask["questions"])
+        self.assertEqual(run.answer({"x 1": "yes"}, check=False)["kind"], "invalid_answers")
+        run.answer({"x 1": " yes "})
+
+    def test_unanswered_questions_stay_pending(self):
+        run = self.project({**FIRST_PASS, "plan": [question("plan"), PLAN_DONE]})
+        self.assertEqual(run.graduate()["state"], "waiting")
+        for answers in ({}, {"q1": "C"}, {"q1": ""}, {"q1": "A", "q2": "B"}):
+            self.assertEqual(run.answer(answers, check=False)["kind"], "invalid_answers")
+        status = run.graduate()
+        self.assertEqual((status["state"], status["pending"]["phase"]), ("waiting", "plan"))
+        self.assertEqual(run.keys(), ["clarify", "plan"])
+        status = run.graduate({"plan": [{"q1": "B"}]})
+        self.assertEqual(status["result"], "ready")
+        self.assertEqual(run.keys(), ["clarify", "plan", "plan", "tasks", "analyze"])
+
+
+class LimitTests(WorkflowTestCase):
+    def test_clarify_limit_reports_not_ready_clarification(self):
+        clarify = [question("clarify"), CLARIFY_DONE] * 5 + [question("clarify", "last")]
+        run = self.project({"clarify": clarify})
+        status = run.graduate({"clarify": [{"q1": "A"}] * 5})
+        self.assertEqual((status["result"], status["clarify_answered"]), ("not_ready_clarification", 5))
+        self.assertEqual(status["pending"]["questions"][0]["id"], "last")
         self.assertNotIn("plan", run.keys())
-        self.assertEqual(run.keys().count("clarify_discover"), 6)
 
-    def test_each_site_uses_its_next_unused_gate(self):
-        cases = {
-            "plan": {"plan": [question("plan"), question("plan")], "plan_continue": [PLAN_DONE] * 2,
-                     "tasks": [TASKS_DONE] * 2, "analyze": [analysis(0, 1, "plan"), CLEAR]},
-            "tasks": {"plan": [PLAN_DONE], "tasks": [question("tasks"), question("tasks")],
-                      "tasks_continue": [TASKS_DONE] * 2, "analyze": [analysis(0, 1, "tasks"), CLEAR]},
-            "analyze": {"plan": [PLAN_DONE], "tasks": [TASKS_DONE] * 2,
-                        "analyze": [question("analyze"), question("analyze")],
-                        "analyze_continue": [analysis(0, 1, "tasks"), CLEAR]},
-            "fix_spec": {"plan": [PLAN_DONE] * 3, "tasks": [TASKS_DONE] * 3,
-                         "analyze": [analysis(1, 0, "clarify"), analysis(1, 0, "clarify"), CLEAR],
-                         "fix_spec_discover": [question("clarify"), question("clarify")],
-                         "fix_spec_apply": [CLARIFY_DONE] * 2},
-        }
-        for site, fixtures in cases.items():
-            with self.subTest(site):
-                run = self.run_with({"clarify_discover": [CLARIFY_DONE], **fixtures})
-                for n in (1, 2):
-                    self.assertEqual((run.status, run.pending_gate), ("paused", f"{site}_verdict_{n}"))
-                    run.answer(f"{site}_verdict_{n}", f"{site}_answers", {"q1": f"round {n}"})
-                self.assertEqual(run.status, "completed")
+    def test_remediation_limit_reports_not_ready_findings(self):
+        blocking = analysis(finding("tasks"), finding("tasks", "CRITICAL"))
+        run = self.project({"clarify": [CLARIFY_DONE], "plan": [PLAN_DONE], "tasks": [TASKS_DONE] * 6,
+                            "analyze": [blocking] * 6})
+        status = run.graduate()
+        self.assertEqual((status["result"], status["remediation_round"]), ("not_ready_findings", 5))
+        self.assertEqual(run.keys().count("analyze"), 6)
+        self.assertEqual(len(status["analyze"]["findings"]), 2)
 
-    def test_continuation_receives_exact_answers_before_dependent_work(self):
-        answers = {"choice": "Remote", "text": "  A=B & 'quoted'\nnext  line  with  doubled  spaces ünï ✓  "}
-        q = {"phase": "plan", "outcome": "decision", "questions": [
-            {"id": "choice", "prompt": "Store?", "choices": ["Local", "Remote"]},
-            {"id": "text", "prompt": "Notes?"}]}
-        run = self.run_with({"clarify_discover": [CLARIFY_DONE], "plan": [q], "plan_continue": [PLAN_DONE],
-                             "tasks": [TASKS_DONE], "analyze": [CLEAR]})
-        run.answer("plan_verdict_1", "plan_answers", answers)
-        self.assertEqual(run.status, "completed")
-        keys = run.keys()
-        received = answers_payload(run.dispatches()[keys.index("plan_continue")]["args"])
-        self.assertEqual(received, {"gate": "plan_verdict_1", "answers": answers})
-        self.assertLess(keys.index("plan_continue"), keys.index("tasks"))
+    def test_remediation_limit_after_a_round_that_asked(self):
+        blocking = analysis(finding("plan"))
+        run = self.project({"clarify": [CLARIFY_DONE], "plan": [PLAN_DONE] * 5 + [question("plan"), PLAN_DONE],
+                            "tasks": [TASKS_DONE] * 6,
+                            "analyze": [blocking] * 5 + [question("analyze"), blocking]})
+        status = run.graduate({"plan": [{"q1": "A"}], "analyze": [{"q1": "B"}]})
+        self.assertEqual((status["result"], status["remediation_round"]), ("not_ready_findings", 5))
+        self.assertEqual(run.keys()[-4:], ["plan", "tasks", "analyze", "analyze"])
 
-    def test_cancelled_decision_leaves_gate_pending(self):
-        run = self.run_with({"clarify_discover": [question("clarify")]})
-        report = run.status_report()
-        self.assertEqual(report["status"], "paused")
-        self.assertEqual(report["gate"]["step_id"], "clarify_verdict_1")
-        self.assertNotIn("clarify_apply", run.keys())
 
-    def test_second_decision_from_continuation_fails(self):
-        run = self.run_with({"clarify_discover": [CLARIFY_DONE], "plan": [question("plan")],
-                             "plan_continue": [question("plan", "q2")]})
-        run.answer("plan_verdict_1", "plan_answers", {"q1": "x"})
-        self.assertEqual(run.status, "failed")
-        self.assertTrue(run.step_ran("plan_continue_rejected"))
+class FailureTests(WorkflowTestCase):
+    MALFORMED = ({"raw": ""}, {"raw": "I think the plan needs a decision."}, {"raw": '{"phase":"x'},
+                 {"raw": "Working...\n" + json.dumps(CLEAR)})
+
+    def assert_failed(self, run, phase, kind):
+        status = run.status()
+        self.assertEqual((status["state"], status["result"]), ("failed", None))
+        self.assertEqual((status["failure"]["phase"], status["failure"]["kind"]), (phase, kind))
+        self.assertEqual(run.runs[-1]["status"], "failed")
+        self.assertIsNone(status["lease"])
+
+    def test_malformed_output_at_every_phase_stops_before_dependent_phases(self):
+        order = ["clarify", "plan", "tasks", "analyze"]
+        for index, phase in enumerate(order):
+            for bad in self.MALFORMED + ({"phase": "other", "outcome": "complete"},
+                                         {"phase": phase, "outcome": "decision", "questions": []}):
+                with self.subTest(phase=phase, bad=bad):
+                    fixtures = {p: [{"phase": p, "outcome": "complete"} if p != "analyze" else CLEAR]
+                                for p in order[:index]}
+                    fixtures[phase] = [bad]
+                    run = self.project(fixtures)
+                    run.graduate()
+                    self.assert_failed(run, phase, "invalid_output")
+                    self.assertEqual(run.keys(), order[:index + 1])
+
+    def test_inconsistent_analyze_reports_unknown_readiness_then_continues(self):
+        for bad in (analysis(high=1), analysis(finding("plan"), route="tasks"), analysis(critical="1"),
+                    analysis(finding("plan"), route="none")):
+            with self.subTest(bad=bad):
+                run = self.project({**FIRST_PASS, "analyze": [bad, CLEAR]})
+                run.graduate()
+                self.assert_failed(run, "analyze", "inconsistent_analyze")
+                self.assertEqual(run.graduate()["result"], "ready")
+                self.assertEqual(run.keys(), ["clarify", "plan", "tasks", "analyze", "analyze"])
+
+    def test_phase_error_and_continuation_that_asks_again(self):
+        run = self.project({**FIRST_PASS, "plan": [{"phase": "plan", "outcome": "error", "message": "boom"}]})
+        run.graduate()
+        self.assert_failed(run, "plan", "phase_error")
+        self.assertEqual(run.status()["failure"]["message"], "boom")
+        run = self.project({**FIRST_PASS, "plan": [question("plan"), question("plan", "q2")]})
+        run.graduate({"plan": [{"q1": "A"}]})
+        self.assert_failed(run, "plan", "invalid_output")
         self.assertNotIn("tasks", run.keys())
 
-    def test_exhausted_non_clarify_pool_fails(self):
-        # Six iterations cannot exhaust a six-gate pool, so a test-only copy allows a seventh.
-        def seventh_iteration(workflow):
-            workflow["steps"][1]["then"][0]["max_iterations"] = 7
 
-        blocking = analysis(0, 1, "plan")
-        run = GraduateRun(self.executable, {
-            "clarify_discover": [CLARIFY_DONE], "plan": [question("plan")] * 7,
-            "plan_continue": [PLAN_DONE] * 6, "tasks": [TASKS_DONE] * 6, "analyze": [blocking] * 6,
-        }, mutate=seventh_iteration)
-        self.addCleanup(run.close)
-        run.start()
-        for n in range(1, 7):
-            self.assertEqual(run.pending_gate, f"plan_verdict_{n}")
-            run.answer(f"plan_verdict_{n}", "plan_answers", {"q1": "x"})
-        self.assertEqual(run.status, "failed")
-        self.assertTrue(run.step_ran("plan_exhausted"))
-        self.assertEqual(run.keys().count("tasks"), 6)
+class RecoveryTests(WorkflowTestCase):
+    UNINTERRUPTED = ["clarify", "clarify", "clarify", "plan", "plan", "tasks", "tasks", "analyze", "analyze",
+                     "clarify", "clarify", "clarify", "plan", "tasks", "analyze"]
 
-
-class EffectiveAnalyzeOutcomeTests(WorkflowTestCase):
-    def analyze_decision_run(self, continuation, analyze_after=(), rounds=1):
-        run = self.run_with({"clarify_discover": [CLARIFY_DONE], "plan": [PLAN_DONE] * rounds,
-                             "tasks": [TASKS_DONE] * rounds,
-                             "analyze": [question("analyze"), *analyze_after],
-                             "analyze_continue": [continuation]})
-        self.assertEqual(run.pending_gate, "analyze_verdict_1")
-        run.answer("analyze_verdict_1", "analyze_answers", {"q1": "yes"})
-        return run
-
-    def test_invalid_continuation_fails_before_remediation(self):
-        run = self.analyze_decision_run(analysis(0, 1, "plan", missing=["high"]))
-        self.assertEqual(run.status, "failed")
-        self.assertTrue(run.step_ran("analyze_invalid"))
-        self.assertEqual(run.keys()[-1], "analyze_continue")
-
-    def test_clear_continuation_completes(self):
-        run = self.analyze_decision_run(CLEAR)
-        self.assertEqual(run.status, "completed")
-        self.assertEqual(run.keys().count("plan"), 1)
-
-    def test_stale_blocking_continuation_does_not_trigger_another_round(self):
-        run = self.analyze_decision_run(analysis(0, 1, "plan"), [CLEAR], rounds=2)
-        self.assertEqual(run.status, "completed")
-        self.assertEqual(run.keys(), ["clarify_discover", "plan", "tasks", "analyze", "analyze_continue",
-                                      "plan", "tasks", "analyze"])
-
-    def test_stale_continuation_does_not_mask_invalid_direct_result(self):
-        run = self.analyze_decision_run(analysis(0, 1, "plan"), [analysis(missing=["high"])], rounds=2)
-        self.assertEqual(run.status, "failed")
-        self.assertTrue(run.step_ran("analyze_invalid"))
-        self.assertEqual(run.keys().count("analyze"), 2)
-
-
-class BlockedPhaseTests(WorkflowTestCase):
-    def test_unusable_phase_results_block_dependent_phases(self):
-        cases = {
-            "command error": [],
-            "prose only": [{"raw": "I think the plan needs a decision about storage."}],
-            "wrong phase": [{"phase": "tasks", "outcome": "complete"}],
-            "unknown outcome": [{"phase": "plan", "outcome": "error", "message": "x"}],
-            "decision without questions": [{"phase": "plan", "outcome": "decision", "questions": []}],
+    def scripted(self, crash=None):
+        """A graduation pausing at every phase; crash inserts a crashed dispatch before each listed item."""
+        script = {
+            "clarify": [question("clarify"), CLARIFY_DONE, CLARIFY_DONE, question("clarify"), CLARIFY_DONE,
+                        CLARIFY_DONE],
+            "plan": [question("plan"), PLAN_DONE, PLAN_DONE],
+            "tasks": [question("tasks"), TASKS_DONE, TASKS_DONE],
+            "analyze": [question("analyze"), analysis(finding("spec")), CLEAR],
         }
-        for name, plan in cases.items():
-            with self.subTest(name):
-                run = self.run_with({"clarify_discover": [CLARIFY_DONE], "plan": plan})
-                self.assertEqual(run.status, "failed")
-                self.assertNotIn("tasks", run.keys())
+        if crash:
+            for phase, items in script.items():
+                script[phase] = [entry for item in items for entry in ({"crash": 9}, item)]
+        return script
+
+    ANSWERS = {"clarify": [{"q1": "A"}, {"q1": "B"}], "plan": [{"q1": "A"}], "tasks": [{"q1": "B"}],
+               "analyze": [{"q1": "A"}]}
+
+    def answers(self):
+        return {phase: list(items) for phase, items in self.ANSWERS.items()}
+
+    def completed(self, run):
+        return [d["key"] for d, outcome in zip(run.dispatches(), self.outcomes(run)) if outcome != "crash"]
+
+    def outcomes(self, run):
+        result = []
+        for entry in run.dispatches():
+            queue = json.loads((run.fixtures / f"{entry['key']}.json").read_text(encoding="utf-8"))
+            result.append("crash" if queue[entry["index"]] == {"crash": 9} else "ok")
+        return result
+
+    def test_uninterrupted_reference(self):
+        run = self.project(self.scripted())
+        status = run.graduate(self.answers())
+        self.assertEqual(status["result"], "ready")
+        self.assertEqual(run.keys(), self.UNINTERRUPTED)
+
+    def test_interruption_at_every_phase_resumes_without_repeating_completed_phases(self):
+        run = self.project(self.scripted(crash=True))
+        answers = self.answers()
+        seen = 0
+        for _ in range(60):
+            status = run.graduate(answers)
+            if status["state"] == "done":
+                break
+            self.assertEqual(status["state"], "interrupted", status)
+            self.assertEqual(status["failure"]["kind"], "phase_error")
+            self.assertIsNone(status["lease"])
+            seen += 1
+        self.assertEqual(status["result"], "ready")
+        self.assertEqual(self.completed(run), self.UNINTERRUPTED)
+        self.assertEqual(seen, len(self.UNINTERRUPTED))
+
+    def test_interruption_after_every_phase_resumes_from_the_next_phase(self):
+        run = self.project(self.scripted(), max_iterations=1)
+        statuses = []
+        answers = self.answers()
+        for _ in range(60):
+            status = run.graduate(answers)
+            statuses.append(status["state"])
+            if status["state"] == "done":
+                break
+            self.assertEqual(status["failure"]["kind"], "budget_exhausted")
+        self.assertEqual(status["result"], "ready")
+        self.assertEqual(run.keys(), self.UNINTERRUPTED)
+        self.assertIn("failed", statuses)
+
+    def test_concurrent_start_is_refused(self):
+        run = self.project(FIRST_PASS)
+        run.controller("begin", "--feature", FEATURE, "--holder", "other")
+        result = run.start(holder="mine")
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(run.keys(), [])
+        status = run.status()
+        self.assertEqual(status["state"], "running")
+        self.assertIsNotNone(status["lease"]["expires_at"])
+        run.controller("end", "--feature", FEATURE, "--holder", "other", check=False)
+        self.assertEqual(run.graduate()["result"], "ready")
+
+    def test_regeneration_needs_confirmation(self):
+        run = self.project(FIRST_PASS, artifacts=("plan.md",))
+        self.assertEqual(run.start(holder="h1")["status"], "failed")
+        self.assertEqual(run.keys(), [])
+        self.assertEqual(run.status()["state"], "new")
+        self.assertEqual(run.graduate(regenerate="confirmed")["result"], "ready")
+
+
+class ConsentTests(WorkflowTestCase):
+    def step_output(self, run):
+        state = json.loads((run.project / ".specify" / "workflows" / "runs" / run.result["run_id"] / "state.json")
+                           .read_text(encoding="utf-8"))
+        output = state["step_results"]["begin"]["output"]
+        return json.loads(output["stdout"]), output["stderr"]
+
+    def test_direct_run_without_consent_fails_before_any_phase(self):
+        for env in ({}, {"SPECKIT_COPILOT_ALLOW_ALL_TOOLS": "0"}):
+            with self.subTest(env=env):
+                run = self.project(FIRST_PASS, consent=False)
+                result = run.start(env=env)
+                self.assertEqual((result["status"], result["current_step_id"]), ("failed", "begin"))
+                self.assertEqual(run.keys(), [])
+                error, stderr = self.step_output(run)
+                self.assertEqual(error["kind"], "consent_missing")
+                self.assertIn("/speckit-factory-graduate", error["error"])
+                self.assertIn("/speckit-factory-graduate", stderr)
+                self.assertFalse((run.project / ".specify" / "factory" / "local" / "graduate").exists())
+
+    def test_stale_consent_fails_until_given_again(self):
+        run = self.project(FIRST_PASS)
+        record = next((run.project / ".specify" / "factory" / "local" / "consent").glob("*.json"))
+        data = json.loads(record.read_text(encoding="utf-8"))
+        record.write_text(json.dumps({**data, "scope": "0" * 64}), encoding="utf-8")
+        self.assertEqual(run.controller("consent", "status")["consent"], "stale")
+        run.start()
+        self.assertEqual(self.step_output(run)[0]["kind"], "consent_stale")
+        self.assertEqual(run.keys(), [])
+        run.controller("consent", "grant")
+        self.assertEqual(run.graduate()["result"], "ready")
+
+    def test_revoked_consent_blocks_the_next_run(self):
+        run = self.project(FIRST_PASS)
+        self.assertEqual(run.controller("consent", "revoke"), {"removed": True})
+        run.start()
+        self.assertEqual(self.step_output(run)[0]["kind"], "consent_missing")
+        self.assertEqual(run.keys(), [])
 
 
 class InstallationTests(unittest.TestCase):
@@ -353,7 +421,8 @@ class InstallationTests(unittest.TestCase):
             )
             graduate = skills / "speckit-factory-graduate"
             self.assertTrue((graduate / "SKILL.md").is_file())
-            self.assertTrue((graduate / "workflows" / "phase.py").is_file())
+            for resource in ("workflows/graduate.py", "workflows/phase.py"):
+                self.assertEqual((graduate / resource).read_bytes(), (source / resource).read_bytes(), resource)
             prepare = skills / "speckit-factory-prepare"
             for resource in ("workflows/prepare.yml", "workflows/prepare.py", "github/workflows/speckit-sync.yml"):
                 self.assertEqual((prepare / resource).read_bytes(), (source / resource).read_bytes(), resource)

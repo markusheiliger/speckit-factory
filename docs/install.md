@@ -74,7 +74,8 @@ until releases pass `0.3.0` again; reinstall to move to a dev or release package
 - `specify extension list --json` lists `factory` as **Spec Kit Factory** with the intended
   version.
 - Each skill appears once in Copilot, and all four generated `SKILL.md` files exist.
-- Graduate's skill folder contains `workflows/graduate.yml` and `workflows/phase.py`. Prepare's
+- Graduate's skill folder contains `workflows/graduate.yml`, `workflows/graduate.py` and
+  `workflows/phase.py`. Prepare's
   skill folder contains `workflows/prepare.yml`, `workflows/prepare.py` and
   `github/workflows/speckit-sync.yml`. Installing or upgrading does not write
   `.github/workflows/`; run [Prepare](commands/prepare.md) for that.

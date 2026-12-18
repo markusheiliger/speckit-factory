@@ -1,12 +1,19 @@
-"""Dispatch a native Graduate skill and publish its terminal response on stdout."""
+"""Run one Graduate phase request through Copilot CLI and publish its outcome.
+
+Reads the request file named by GRADUATE_REQUEST ({phase, round, continuation, prompt, outcome}),
+runs the native skill, and writes one validated outcome object to the request's outcome file and
+to stdout. Launcher failures become an "error" outcome; the step itself fails only when the
+request cannot be read or the outcome cannot be written.
+"""
 
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+PHASES = ("clarify", "plan", "tasks", "analyze")
 
 
 def object_pairs(pairs):
@@ -76,52 +83,81 @@ def evaluate_failed_phase() -> None:
         print(f"Status evaluation after phase failure exited with {result.returncode}.", file=sys.stderr)
 
 
+def read_request(path):
+    request = decode(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(request, dict) or request.get("phase") not in PHASES \
+            or not isinstance(request.get("prompt"), str) or not request["prompt"].strip() \
+            or not isinstance(request.get("outcome"), str) or not request["outcome"]:
+        raise ValueError("Malformed Graduate phase request")
+    return request
+
+
+def write_outcome(path, text):
+    target = Path(path)
+    temporary = target.with_name(f".{target.name}.tmp")
+    temporary.write_text(text, encoding="utf-8", newline="\n")
+    os.replace(temporary, target)
+
+
+class LaunchError(ValueError):
+    """Copilot could not be started, so no phase ran."""
+
+
+def run_phase(phase, arguments):
+    executable = shutil.which("copilot.exe" if os.name == "nt" else "copilot")
+    if not executable:
+        raise LaunchError("Copilot executable not found")
+    prompt = f"/speckit-{phase} {arguments} "
+    if phase == "analyze":
+        prompt += (
+            "The artifact analysis is read-only. Execute the configured Analyze evidence hooks "
+            "and provide verified finding counts to the after-hook on success. "
+        )
+    prompt += (
+        "Keep progress, findings and hook diagnostics out of the final response; "
+        "that response must contain only the requested JSON object, without Markdown."
+    )
+    args = [executable, "-p", prompt, "--output-format", "json"]
+    approval = os.environ.get("SPECKIT_COPILOT_ALLOW_ALL_TOOLS", os.environ.get("SPECKIT_ALLOW_ALL_TOOLS"))
+    if approval != "0":
+        args.append("--yolo")
+    result = subprocess.run(
+        args,
+        env={**os.environ, "FACTORY_GRADUATE_PHASE": phase},
+        stdin=subprocess.DEVNULL, capture_output=True, timeout=600, check=False,
+    )
+    if result.stderr:
+        sys.stderr.buffer.write(result.stderr)
+    result.check_returncode()
+    return phase_outcome(result.stdout.decode("utf-8"), phase, sys.stderr)
+
+
 def main():
     sys.stderr.reconfigure(encoding="utf-8")
-    child_started = False
     try:
-        phase = os.environ["GRADUATE_PHASE"]
-        if not re.fullmatch("clarify|plan|tasks|analyze", phase):
-            raise ValueError("Unknown Graduate phase")
-        executable = shutil.which("copilot.exe" if os.name == "nt" else "copilot")
-        if not executable:
-            raise ValueError("Copilot executable not found")
-        prompt = f"/speckit-{phase} {os.environ['GRADUATE_ARGS']} "
-        if phase == "analyze":
-            prompt += (
-                "The artifact analysis is read-only. Execute the configured Analyze evidence hooks "
-                "and provide verified finding counts to the after-hook on success. "
-            )
-        prompt += (
-            "Keep progress, findings and hook diagnostics out of the final response; "
-            "that response must contain only the requested JSON object, without Markdown."
-        )
-        args = [executable, "-p", prompt, "--output-format", "json"]
-        approval = os.environ.get("SPECKIT_COPILOT_ALLOW_ALL_TOOLS", os.environ.get("SPECKIT_ALLOW_ALL_TOOLS"))
-        if approval != "0":
-            args.append("--yolo")
-        child_started = True
-        result = subprocess.run(
-            args,
-            env={**os.environ, "FACTORY_GRADUATE_PHASE": phase},
-            stdin=subprocess.DEVNULL, capture_output=True, timeout=600, check=False,
-        )
-        if result.stderr:
-            sys.stderr.buffer.write(result.stderr)
-        result.check_returncode()
-        outcome = phase_outcome(result.stdout.decode("utf-8"), phase, sys.stderr)
+        request = read_request(os.environ["GRADUATE_REQUEST"])
+    except (KeyError, OSError, ValueError, UnicodeDecodeError) as error:
+        print(f"Graduate phase request rejected: {error}", file=sys.stderr)
+        return 2
+    phase = request["phase"]
+    try:
+        outcome = run_phase(phase, request["prompt"])
         if outcome.get("outcome") in ("error", "failed"):
             evaluate_failed_phase()
         elif outcome.get("outcome") not in ("complete", "decision"):
             raise ValueError(f"Unrecognized native phase outcome: {outcome.get('outcome')!r}")
-        print(json.dumps(outcome, allow_nan=False, separators=(",", ":")))
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
         print(f"Graduate phase output rejected: {error}", file=sys.stderr)
-        if child_started:
+        if not isinstance(error, LaunchError):
             evaluate_failed_phase()
-        if isinstance(error, subprocess.CalledProcessError) and error.returncode > 0:
-            return error.returncode
-        return 1
+        outcome = {"phase": phase, "outcome": "error", "message": f"The {phase} phase failed: {error}"}
+    text = json.dumps(outcome, allow_nan=False, separators=(",", ":"))
+    try:
+        write_outcome(request["outcome"], text)
+    except OSError as error:
+        print(f"Graduate phase outcome could not be written: {error}", file=sys.stderr)
+        return 2
+    print(text)
     return 0
 
 
