@@ -1,15 +1,3 @@
-<!--
-Sync Impact Report
-- Version change: 2.1.0 -> 2.2.0 (MINOR: materially expands development workflow guidance)
-- Modified principles: None.
-- Modified sections: Development Workflow and Quality Gates (plain Spec Kit development,
-  isolated Factory extension validation, author-set Status, and no Factory evidence in local specs).
-- Added sections: None.
-- Removed sections: None.
-- Deferred placeholders: None.
-- Follow-up: Add the operational guidance to AGENTS.md as a separate documentation edit.
--->
-
 # Spec Kit Factory Constitution
 
 ## Project Mission
@@ -171,14 +159,33 @@ the extension source. Documentation and packaging metadata (such as the extensio
 ## Development Workflow and Quality Gates
 
 This repository MUST be developed with plain Spec Kit. Spec Kit Factory MUST NOT be installed
-into or executed against this repository.
+into or executed against this repository, except as permitted by the Status evaluation exception
+below.
 
-- Factory hooks or skills present in this repository's local Spec Kit configuration are out of
-  scope and MUST NOT be executed or emulated.
-- Specifications in this repository MUST retain their author-set `Status` and MUST NOT record
-  Factory evidence.
+- Factory hooks MUST NOT be registered in this repository's local Spec Kit configuration. Any
+  Factory hooks or skills present there are out of scope and MUST NOT be executed or emulated.
+- Specifications in this repository MUST NOT record Factory evidence (Plan, Tasks or Analyze).
 - Factory behavior as an extension, including commands, hooks, evidence and `Status` handling,
-  MUST be validated only in separate consumer or disposable test projects.
+  MUST be validated only in separate consumer or disposable test projects. Evaluating this
+  repository's specifications does not count as that validation.
+
+**Status evaluation exception**: Factory's Status evaluator MAY evaluate and update the `Status`
+of specifications in this repository, under all of the following conditions:
+
+- It MUST run from the extension source (`src/factory/scripts/status.py evaluate`) through a
+  repository-local development skill. Factory MUST NOT be installed to provide it, and its
+  implementation MUST NOT be copied into the development environment.
+- It MUST only evaluate. It MUST NOT record evidence, and neither the skill nor this repository's
+  configuration may register or depend on Factory hooks.
+- Without evidence, Status relies on P2 (every task checked yields `Completed`), FR-004a (a
+  `Ready` or `Completed` spec with both checked and unchecked tasks stays or returns to `Ready`)
+  and readiness demotion. `Ready` before implementation starts remains author-set: evaluation
+  cannot confirm it and demotes it to `Draft`, so a spec SHOULD be evaluated before
+  implementation only when that demotion is intended.
+- All other Factory capabilities remain prohibited in this repository.
+
+**Rationale**: Factory specifications in this repository then show their actual progress, while
+Factory's implementation, packaging, and validation remain separate from this repository.
 
 Substantive changes MUST follow the standard Spec Kit lifecycle:
 
@@ -214,4 +221,4 @@ Quality gates:
 - Compliance MUST be checked during planning and review; unresolved violations block
   implementation or merge.
 
-**Version**: 2.2.0 | **Ratified**: 2026-12-15 | **Last Amended**: 2026-12-18
+**Version**: 2.3.0 | **Ratified**: 2026-12-15 | **Last Amended**: 2026-12-18
