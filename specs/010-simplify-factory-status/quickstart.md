@@ -20,6 +20,11 @@ concurrent edits, and write failures using fixture and fault injection tests. Ve
 that a failed named prerequisite write makes its dependent inconclusive absent another
 blocker, and that the same run still corrects independent targets.
 
+With Spec Kit v1.4.8 available, the Windows Status suite passed 80 tests with 4
+skips, and the extension suite passed all 32 tests. The full suites passed on
+Windows (174 passed, 13 skipped) and Linux (177 passed, 10 skipped). Both
+environments lacked the release-script archive tools (`zip` and `unzip`).
+
 ## Installed-consumer checks
 
 1. In a separate empty directory, run `specify init --here --integration copilot
@@ -36,7 +41,8 @@ blocker, and that the same run still corrects independent targets.
    run `/speckit-factory-status`. Expect `corrected`, with only its Status changed.
    Repeat and expect `unchanged`, with no write. With no native feature selection,
    expect a selection diagnostic and no writes.
-3. Reset the stale-target fixture to its initial state. Invoke
+3. Reset the stale-target fixture to its initial state and clear the native feature
+   selection. Invoke
    `/speckit-factory-status specs/012-stale specs/011-fresh specs/013-unknown specs/099-missing specs/012-stale`
    (use the actual fixture IDs). Expect four results in that order:
    `corrected`, `unchanged`, `inconclusive`, `inconclusive`. Compare file bytes,
@@ -54,3 +60,15 @@ blocker, and that the same run still corrects independent targets.
    still work through their normal contexts. If testing upgrade, verify the
    installed Status content matches the package and existing migration safeguards
    still pass; do not treat Status invocation as an upgrade step.
+
+## Installed-consumer results
+
+| Platform | Verified with Spec Kit v1.4.8 |
+|----------|-------------------------------|
+| Windows, Python 3.13.17 | Factory installed with four commands and ten hooks. The live Copilot Status command returned `corrected`, `unchanged`, and `inconclusive` in request order for an explicit batch with a duplicate and no selection. With the native resolver permitted, the live no-argument command corrected only the selected spec and left the selection and other specs byte-identical. An installed-adapter check also returned `unchanged` on repeat. |
+| Linux (WSL Ubuntu), Python 3.14.4 | Factory installed with four commands and ten hooks. The installed helper recorded portable Plan and Tasks evidence through the `begin`/`read`/`measure`/`lifecycle` handoffs. Native selection resolved a Ready dependent, which was corrected without writing its unnamed prerequisite. An explicit batch without a feature pointer returned `unchanged` and `inconclusive` and did not create a pointer. |
+
+Linux had no Copilot CLI, so live agent dispatch was skipped there. The installed
+helper verified evidence handoffs, but the live `/speckit-specify` →
+`/speckit-plan` → `/speckit-tasks` authoring sequence and the full live Status
+scenario matrix above were not run on either platform.

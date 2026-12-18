@@ -141,7 +141,8 @@ class UpgradePreflightTests(unittest.TestCase):
         path = directory / "speckit-factory-status" / "SKILL.md"
         path.write_text(
             path.read_text(encoding="utf-8").replace(
-                "Only `complete` means", "Any result means"
+                "Do not resolve or modify the active selection.",
+                "Switch the active feature before processing explicit IDs.",
             ),
             encoding="utf-8",
         )

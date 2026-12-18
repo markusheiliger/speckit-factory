@@ -267,6 +267,15 @@ def _identity_collisions(identities: list[str]) -> list[list[str]]:
     )
 
 
+def _relative_identity(value: str) -> bool:
+    return (
+        "\\" not in value
+        and not value.startswith("/")
+        and not re.match(r"^[A-Za-z]:", value)
+        and not any(part in {"", ".", ".."} for part in value.split("/"))
+    )
+
+
 def _configured_roots(root: Path) -> tuple[str, ...]:
     path = root / ".specify" / "factory" / "spec-locations.json"
     try:
@@ -291,13 +300,7 @@ def _configured_roots(root: Path) -> tuple[str, ...]:
         raise InvalidSpecLocations("Factory spec-locations.json must contain an additional_roots array.")
     normalized = []
     for item in roots:
-        if (
-            not item
-            or "\\" in item
-            or item.startswith("/")
-            or re.match(r"^[A-Za-z]:", item)
-            or any(part in {"", ".", ".."} for part in item.split("/"))
-        ):
+        if not _relative_identity(item):
             raise InvalidSpecLocations(f"Invalid project-relative spec root: {item!r}.")
         canonical = portable_identity(item)
         if canonical not in normalized:
@@ -344,13 +347,7 @@ def _dependency_declaration(content: bytes) -> tuple[tuple[str, ...] | None, str
     if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
         return None, "Depends on must be one JSON array of project-relative spec directories."
     for item in value:
-        if (
-            not item
-            or "\\" in item
-            or item.startswith("/")
-            or re.match(r"^[A-Za-z]:", item)
-            or any(part in {"", ".", ".."} for part in item.split("/"))
-        ):
+        if not _relative_identity(item):
             return None, f"Invalid dependency directory ID: {item!r}."
     return tuple(dict.fromkeys(portable_identity(item) for item in value)), ""
 
@@ -362,7 +359,7 @@ def discover_specs(root: Path) -> ProjectScope:
         raise ValueError(f"Cannot resolve initialized project root: {error}") from error
     specify = root / ".specify"
     if not specify.is_dir() or _is_link(specify):
-        raise ValueError("Revalidation requires the initialized project root.")
+        raise ValueError("Factory Status requires the initialized project root.")
     additional_roots = _configured_roots(root)
     scan_roots = [("specs", root / "specs"), *(
         (relative, root.joinpath(*relative.split("/"))) for relative in additional_roots
@@ -968,10 +965,8 @@ def _add_reason(reasons: list[dict], reason: dict) -> None:
         reasons.append(reason)
 
 
-def _local_readiness(root: Path, entry: SpecEntry) -> tuple[list[dict], bool, bool]:
+def _local_readiness(root: Path, entry: SpecEntry) -> list[dict]:
     reasons: list[dict] = []
-    uncertain = False
-    operational = False
     artifact_states = {}
     for operation in ("plan", "tasks"):
         artifact = f"{operation}.md"
@@ -986,24 +981,25 @@ def _local_readiness(root: Path, entry: SpecEntry) -> tuple[list[dict], bool, bo
             })
         elif result["state"] == "unknown":
             code = "artifact_read_failed" if result.get("operational") else "artifact_unknown"
-            _add_reason(reasons, {"code": code, "artifact": artifact})
-            uncertain = True
-            operational |= code == "artifact_read_failed"
+            _add_reason(reasons, {"code": code, "artifact": artifact, "detail": result["reason"]})
     if artifact_states["tasks"] != "missing":
         entries, verified = _task_inventory(entry.directory)
         if not verified:
             _add_reason(reasons, {"code": "tasks_unverified"})
-            uncertain = True
         elif b" " not in entries:
             _add_reason(reasons, {"code": "no_unchecked_tasks"})
-    return reasons, uncertain, operational
+    return reasons
 
 
 def _readiness_guard_snapshot(root: Path, feature: Path) -> dict[str, object]:
     snapshot: dict[str, object] = {}
 
-    def capture(path: Path, boundary: Path) -> bytes | None:
-        content = _read_file(path, boundary, optional=True)
+    def capture(path: Path, boundary: Path) -> bytes | tuple[str, str] | None:
+        content: bytes | tuple[str, str] | None
+        try:
+            content = _read_file(path, boundary, optional=True)
+        except (OSError, RuntimeError, ValueError) as error:
+            content = (type(error).__name__, str(error))
         snapshot[portable_identity(path.relative_to(root))] = content
         return content
 
@@ -1019,215 +1015,238 @@ def _readiness_guard_snapshot(root: Path, feature: Path) -> dict[str, object]:
     for name in DESIGN_DOCS:
         capture(feature / name, feature)
 
-    contracts = _contract_paths(feature)
-    snapshot[portable_identity(feature.relative_to(root) / CONTRACTS)] = (
-        None if contracts is None else tuple(contracts)
-    )
-    if contracts is not None:
-        directory = feature / CONTRACTS
-        def fail(error: OSError) -> None:
-            raise error
+    contracts_key = portable_identity(feature.relative_to(root) / CONTRACTS)
+    try:
+        contracts = _contract_paths(feature)
+        snapshot[contracts_key] = None if contracts is None else tuple(contracts)
+        if contracts is not None:
+            def fail(error: OSError) -> None:
+                raise error
 
-        for folder, dirs, files in os.walk(
-            directory, topdown=True, followlinks=False, onerror=fail
-        ):
-            dirs.sort()
-            for name in sorted(files):
-                path = Path(folder) / name
-                capture(path, feature)
+            for folder, dirs, files in os.walk(
+                feature / CONTRACTS, topdown=True, followlinks=False, onerror=fail
+            ):
+                dirs.sort()
+                for name in sorted(files):
+                    capture(Path(folder) / name, feature)
+    except (OSError, RuntimeError, ValueError) as error:
+        snapshot[contracts_key] = (type(error).__name__, str(error))
     return snapshot
 
 
-def _run_revalidation(root: Path) -> tuple[dict, int, list[str]]:
+class ReadyObservation(NamedTuple):
+    reasons: list[dict]
+    blockers: list[dict]
+    inputs: dict[str, object] | None
+
+
+def _observe_ready(root: Path, entry: SpecEntry) -> ReadyObservation:
+    try:
+        before = _readiness_guard_snapshot(root, entry.directory)
+        reasons = _local_readiness(root, entry)
+        after = _readiness_guard_snapshot(root, entry.directory)
+        if before != after or before[entry.identity + "/spec.md"] != entry.content:
+            return ReadyObservation([{"code": "readiness_inputs_changed"}], [], None)
+    except (OSError, RuntimeError, ValueError) as error:
+        return ReadyObservation(
+            [{"code": "readiness_inputs_unverified", "detail": str(error)}], [], None
+        )
+    blockers = [
+        reason for reason in reasons
+        if reason["code"] in {"artifact_missing", "artifact_stale", "no_unchecked_tasks"}
+    ]
+    return ReadyObservation(reasons, blockers, before)
+
+
+def _hidden_by_gap(scope: ProjectScope, identity: str) -> bool:
+    key = identity.casefold()
+    return any(
+        key == gap or key.startswith(gap + "/") or gap.startswith(key + "/")
+        for gap in (location.casefold() for location in scope.gaps)
+    )
+
+
+def _target_issue(scope: ProjectScope, identity: str) -> str | None:
+    for issue in scope.issues:
+        feature = issue.get("feature")
+        if feature is not None and feature.casefold() == identity.casefold():
+            return issue["code"]
+    if _hidden_by_gap(scope, identity):
+        return "discovery_failed"
+    if identity not in scope.specs:
+        return "spec_not_indexed"
+    return None
+
+
+def _target_result(identity: str, outcome: str, reasons: list[dict]) -> dict:
+    ordered = sorted(reasons, key=_reason_key)
+    return {
+        "feature": identity, "outcome": outcome,
+        "reasons": ordered,
+        "diagnostics": [_status_diagnostic(reason) for reason in ordered],
+    }
+
+
+def _validate_targets(root: Path, payload: Mapping[str, object]) -> list[dict]:
+    if set(payload) == {"feature_dir"}:
+        selected = payload["feature_dir"]
+        if not isinstance(selected, str) or not Path(selected).is_absolute():
+            raise ValueError("Select a feature or supply exact project-relative spec IDs.")
+        try:
+            relative = Path(selected).relative_to(root)
+        except ValueError as error:
+            raise ValueError("Select a feature inside the project or supply exact spec IDs.") from error
+        identities = [portable_identity(relative)]
+    elif set(payload) == {"spec_ids"}:
+        values = payload["spec_ids"]
+        if not isinstance(values, list) or not values or any(not isinstance(item, str) for item in values):
+            raise ValueError("Supply a nonempty list of exact project-relative spec IDs.")
+        identities = list(dict.fromkeys(values))
+    else:
+        raise ValueError("Supply either the native feature directory or exact spec IDs, not both.")
+
     try:
         scope = discover_specs(root)
     except (OSError, RuntimeError, ValueError) as error:
-        configuration = isinstance(error, InvalidSpecLocations)
-        code = "invalid_spec_locations" if configuration else "invalid_project"
-        result = {
-            "schema_version": 1, "status": "failed", "specs": [],
-            "issues": [{"code": code}],
-        }
-        return result, 2, [str(error)]
-
-    issues = [dict(issue) for issue in scope.issues]
-    initial_ready = {
-        identity for identity, entry in scope.specs.items() if entry.status == "Ready"
-    }
-    statuses = {identity: entry.status for identity, entry in scope.specs.items()}
-    known_content = {identity: entry.content for identity, entry in scope.specs.items()}
-    local = {}
-    readiness_inputs: dict[str, dict[str, object] | None] = {}
-    unverified_ready: set[str] = set()
-    diagnostics = []
-    for identity in sorted(initial_ready):
-        entry = scope.specs[identity]
-        try:
-            before = _readiness_guard_snapshot(root, entry.directory)
-            local[identity] = _local_readiness(root, entry)
-            after = _readiness_guard_snapshot(root, entry.directory)
-            readiness_inputs[identity] = after
-            if before != after:
-                _add_reason(local[identity][0], {"code": "readiness_inputs_changed"})
-                local[identity] = (local[identity][0], True, True)
-                readiness_inputs[identity] = None
-        except (OSError, RuntimeError, ValueError) as error:
-            local[identity] = _local_readiness(root, entry)
-            _add_reason(local[identity][0], {"code": "readiness_inputs_unverified"})
-            local[identity] = (local[identity][0], True, True)
-            readiness_inputs[identity] = None
-            diagnostics.append(f"{identity}: readiness inputs could not be verified ({error}).")
-        if local[identity][1] or local[identity][2]:
-            unverified_ready.add(identity)
-        for reason in local[identity][0]:
-            if reason["code"] == "artifact_read_failed":
-                diagnostics.append(f"{identity}: could not read or verify {reason['artifact']}.")
-            elif reason["code"] == "tasks_unverified":
-                diagnostics.append(f"{identity}: tasks.md cannot establish a verified task count.")
+        code = "invalid_spec_locations" if isinstance(error, InvalidSpecLocations) else "invalid_project"
+        return [
+            _target_result(identity, "inconclusive", [{"code": code, "detail": str(error)}])
+            for identity in identities
+        ]
 
     outcomes: dict[str, dict] = {}
-    attempted: set[str] = set()
-    while True:
-        changed = False
-        for identity in sorted(initial_ready - attempted):
-            entry = scope.specs[identity]
-            local_reasons, _, _ = local[identity]
-            dependency_reasons, _ = _dependency_reasons(
-                scope, identity, statuses, unverified_ready
-            )
-            definite_local = [
-                reason for reason in local_reasons
-                if reason["code"] in {"artifact_missing", "artifact_stale", "no_unchecked_tasks"}
-            ]
-            definite = [
-                reason for reason in dependency_reasons
-                if reason["code"] not in {"dependency_unverified", "invalid_dependency_declaration"}
-            ]
-            definite_reasons = local_reasons + definite
-            if not definite_local and not definite:
-                continue
-
-            def verify_snapshot() -> None:
-                for spec_id, indexed in scope.specs.items():
-                    if _existing_bytes(indexed.path) != known_content[spec_id]:
-                        raise ValueError("A spec changed during readiness revalidation.")
-                expected_inputs = readiness_inputs.get(identity)
-                if expected_inputs is None or _readiness_guard_snapshot(
-                    root, entry.directory
-                ) != expected_inputs:
-                    raise ValueError("Readiness inputs changed during revalidation.")
-
-            status_bytes = known_content[identity]
-            result = _guarded_status(entry.path, status_bytes, "Draft", verify_snapshot)
-            attempted.add(identity)
-            if result["status"] in {"updated", "already_matching"}:
-                value, _ = _status_value(status_bytes)
-                if value is not None:
-                    known_content[identity] = (
-                        status_bytes[:value.start] + b"Draft" + status_bytes[value.stop:]
-                    )
-                statuses[identity] = "Draft"
-                unverified_ready.discard(identity)
-                outcomes[identity] = {
-                    "feature": identity, "outcome": "demoted",
-                    "reasons": sorted(definite_reasons, key=_reason_key),
-                }
-                changed = True
-            else:
-                unverified_ready.add(identity)
-                code = "spec_changed" if "changed during" in result["message"] else "status_write_failed"
-                outcomes[identity] = {
-                    "feature": identity, "outcome": "error",
-                    "reasons": sorted(
-                        definite_reasons + [{"code": code}], key=_reason_key
-                    ),
-                }
-                diagnostics.append(f"{identity}: Status could not be safely changed to Draft.")
-        if not changed:
-            break
-
-    for identity in sorted(initial_ready - outcomes.keys()):
-        local_reasons, local_uncertain, operational = local[identity]
-        dependency_reasons, dependency_uncertain = _dependency_reasons(
-            scope, identity, statuses, unverified_ready
+    pending: set[str] = set()
+    for identity in identities:
+        issue = (
+            _target_issue(scope, identity)
+            if _relative_identity(identity) and portable_identity(identity) == identity
+            else "invalid_spec_id"
         )
-        definite = [
-            reason for reason in dependency_reasons
+        if issue:
+            outcomes[identity] = _target_result(identity, "inconclusive", [{"code": issue}])
+        elif scope.specs[identity].status == "Ready":
+            pending.add(identity)
+        else:
+            outcomes[identity] = _target_result(identity, "unchanged", [])
+
+    named = set(identities)
+    observations: dict[str, ReadyObservation] = {}
+    failed: set[str] = set()
+
+    def observe(identity: str) -> ReadyObservation:
+        if identity not in observations:
+            observations[identity] = _observe_ready(root, scope.specs[identity])
+        return observations[identity]
+
+    def prerequisite_check(identity: str) -> str | None:
+        observed = observe(identity)
+        if observed.blockers and identity not in named:
+            return "dependency_not_ready"
+        if observed.reasons or identity in failed:
+            return "dependency_unverified"
+        return None
+
+    def decision(identity: str):
+        observed = observe(identity)
+        related: set[str] = set()
+        reasons, _ = _dependency_reasons(
+            scope, identity, prerequisite_check=prerequisite_check, visited=related
+        )
+        blockers = [
+            reason for reason in reasons
             if reason["code"] not in {"dependency_unverified", "invalid_dependency_declaration"}
         ]
-        reasons = local_reasons + dependency_reasons
-        if definite:
-            # A definite blocker should have been written in the propagation loop.
-            outcomes[identity] = {
-                "feature": identity, "outcome": "error",
-                "reasons": sorted(reasons + [{"code": "status_write_failed"}], key=_reason_key),
-            }
-        elif local_uncertain or dependency_uncertain or operational:
-            outcomes[identity] = {
-                "feature": identity,
-                "outcome": "error" if operational else "inconclusive",
-                "reasons": sorted(reasons, key=_reason_key),
-            }
-        else:
-            outcomes[identity] = {"feature": identity, "outcome": "retained", "reasons": []}
+        return observed, reasons, blockers, related
 
-    issues = sorted(
-        {json.dumps(item, sort_keys=True): item for item in issues}.values(),
-        key=lambda item: (
-            item.get("code", ""), item.get("feature", ""), item.get("location", "")
-        ),
-    )
-    result_specs = [outcomes[key] for key in sorted(outcomes)]
-    incomplete = bool(scope.gaps or issues) or any(
-        item["outcome"] in {"inconclusive", "error"} for item in result_specs
-    )
-    result = {
-        "schema_version": 1,
-        "status": "incomplete" if incomplete else "complete",
-        "specs": result_specs,
-        "issues": issues,
-    }
+    # Iterate in a stable order: only confirmed Draft writes propagate between named targets.
+    while True:
+        progress = False
+        for identity in sorted(pending):
+            observed, _, blockers, related = decision(identity)
+            if not observed.blockers and not blockers:
+                continue
+            entry = scope.specs[identity]
+            proof = observed.blockers or blockers
+
+            def verify() -> None:
+                current = discover_specs(root)
+                affected = {identity} if observed.blockers else related | {identity}
+                if current.additional_roots != scope.additional_roots or any(
+                    _target_issue(current, key) != _target_issue(scope, key)
+                    or current.specs.get(key) != scope.specs.get(key)
+                    for key in affected
+                ):
+                    raise ValueError("A relevant spec or its discovery scope changed during validation.")
+                evidence = {identity} if observed.blockers else {
+                    reason["dependency"] for reason in proof if reason["code"] == "dependency_not_ready"
+                }
+                for key in evidence:
+                    if _readiness_guard_snapshot(root, scope.specs[key].directory) != observe(key).inputs:
+                        raise ValueError("Readiness inputs changed during validation.")
+
+            write = _guarded_status(entry.path, entry.content, "Draft", verify)
+            pending.remove(identity)
+            if write["status"] == "updated":
+                value, _ = _status_value(entry.content)
+                assert value is not None
+                content = entry.content[:value.start] + b"Draft" + entry.content[value.stop:]
+                scope.specs[identity] = entry._replace(content=content, status="Draft")
+                outcomes[identity] = _target_result(identity, "corrected", proof)
+                progress = True
+            else:
+                failed.add(identity)
+                code = "spec_changed" if "changed during" in write["message"] else "status_write_failed"
+                outcomes[identity] = _target_result(
+                    identity, "inconclusive", [*proof, {"code": code, "detail": write["message"]}]
+                )
+        if not progress:
+            break
+
+    for identity in pending:
+        observed, dependency_reasons, _, _ = decision(identity)
+        reasons = observed.reasons + dependency_reasons
+        outcomes[identity] = _target_result(identity, "inconclusive" if reasons else "unchanged", reasons)
+    return [outcomes[identity] for identity in identities]
+
+
+def _status_diagnostic(reason: Mapping[str, object]) -> str:
     remedies = {
         "artifact_missing": "restore or regenerate the required artifact with verified authoring.",
         "artifact_stale": "regenerate the artifact after reviewing its changed inputs.",
         "artifact_unknown": "verify the evidence or rerun the normal measured authoring flow.",
-        "artifact_read_failed": "repair file access and rerun revalidation.",
+        "artifact_read_failed": "repair file access and rerun Status.",
         "no_unchecked_tasks": "review implementation completion; Ready requires an unchecked task.",
         "tasks_unverified": "repair UTF-8 task content and close literal fences or comments.",
         "dependency_missing": "correct the full project-relative dependency ID or add the required spec.",
-        "dependency_ambiguous": "resolve the colliding spec identities before revalidation.",
+        "dependency_ambiguous": "resolve the colliding spec identities before rerunning Status.",
         "dependency_cycle": "remove the dependency cycle.",
-        "dependency_draft": "resolve the prerequisite readiness before promoting its dependents.",
+        "dependency_draft": "bring the Draft prerequisite to Ready or Completed.",
+        "dependency_not_ready": "run Status on that prerequisite and resolve its readiness blockers.",
         "dependency_unverified": "repair discovery or prerequisite evidence and rerun.",
         "invalid_dependency_declaration": "correct the Depends on JSON array in the spec header.",
-        "spec_changed": "review the concurrent spec edit, then rerun revalidation.",
-        "status_write_failed": "repair write access or concurrent edits, then rerun revalidation.",
-        "readiness_inputs_changed": "review concurrent artifact or evidence edits, then rerun revalidation.",
-        "readiness_inputs_unverified": "repair access to readiness artifacts and evidence, then rerun revalidation.",
+        "spec_changed": "review concurrent changes, then rerun Status.",
+        "status_write_failed": "repair write access or concurrent edits, then rerun Status.",
+        "readiness_inputs_changed": "review concurrent artifact or evidence edits, then rerun Status.",
+        "readiness_inputs_unverified": "repair access to readiness artifacts and evidence, then rerun Status.",
+        "invalid_project": "run Status from the initialized project.",
+        "invalid_spec_locations": "repair Factory spec-locations.json and rerun Status.",
+        "invalid_spec_id": "use an exact canonical project-relative feature directory ID.",
+        "spec_not_indexed": "check the exact ID and the configured Factory spec locations.",
+        "discovery_failed": "check the configured Factory spec locations and permissions.",
+        "spec_unreadable": "restore read access to spec.md.",
+        "status_unverified": "verify that spec.md has a single recognized Status field.",
+        "ambiguous_spec_identity": "resolve the colliding feature directory identities.",
     }
-    for spec_result in result_specs:
-        for reason in spec_result["reasons"]:
-            remedy = remedies.get(reason["code"])
-            if remedy:
-                details = ", ".join(
-                    reason[key] if isinstance(reason[key], str) else ", ".join(reason[key])
-                    for key in ("artifact", "dependency", "inputs") if key in reason
-                )
-                diagnostics.append(
-                    f'{spec_result["feature"]}: {reason["code"]}'
-                    + (f" ({details})" if details else "")
-                    + f"; {remedy}"
-                )
-    for issue in issues:
-        if issue["code"] == "discovery_failed":
-            diagnostics.append(f"Could not inspect {issue['location']}; verify that scope and permissions.")
-        elif issue["code"] == "spec_unreadable":
-            diagnostics.append(f"{issue['feature']}: spec.md could not be read.")
-        elif issue["code"] == "status_unverified":
-            diagnostics.append(f"{issue['feature']}: Status could not be verified.")
-        elif issue["code"] == "ambiguous_spec_identity":
-            diagnostics.append(f"{issue['feature']}: identity collides with another spec.")
-    return result, 1 if incomplete else 0, diagnostics
+    details = []
+    for key in ("artifact", "dependency", "inputs", "detail"):
+        value = reason.get(key)
+        if isinstance(value, str):
+            details.append(value)
+        elif isinstance(value, list):
+            details.extend(str(item) for item in value)
+    code = str(reason["code"])
+    context = f" ({', '.join(details)})" if details else ""
+    return f"{code.replace('_', ' ').capitalize()}{context}; {remedies[code]}"
 
 
 def update_status(spec_path, target):
@@ -1329,11 +1348,10 @@ def _task_entries(feature: Path) -> list[bytes]:
 
 
 def _dependency_reasons(
-    scope: ProjectScope, feature: str, statuses: Mapping[str, str | None] | None = None,
-    unverified_ready: set[str] | None = None,
+    scope: ProjectScope, feature: str, *,
+    prerequisite_check: Callable[[str], str | None] | None = None,
+    visited: set[str] | None = None,
 ) -> tuple[list[dict[str, str]], bool]:
-    statuses = statuses or {key: entry.status for key, entry in scope.specs.items()}
-    unverified_ready = unverified_ready or set()
     reasons: list[dict[str, str]] = []
     uncertain = False
     collision_ids = {
@@ -1353,18 +1371,6 @@ def _dependency_reasons(
         if reason not in reasons:
             reasons.append(reason)
 
-    def hidden_by_gap(dependency: str) -> bool:
-        normalized_dependency = dependency.casefold()
-        for gap in scope.gaps:
-            normalized_gap = gap.casefold()
-            if (
-                normalized_dependency == normalized_gap
-                or normalized_dependency.startswith(normalized_gap + "/")
-                or normalized_gap.startswith(normalized_dependency + "/")
-            ):
-                return True
-        return False
-
     def visit(owner: str, path: tuple[str, ...]) -> None:
         nonlocal uncertain
         entry = scope.specs.get(owner)
@@ -1375,6 +1381,8 @@ def _dependency_reasons(
             add("invalid_dependency_declaration", owner)
             return
         for dependency in entry.dependencies:
+            if visited is not None:
+                visited.add(dependency)
             if dependency in path:
                 add("dependency_cycle", dependency)
                 continue
@@ -1390,22 +1398,17 @@ def _dependency_reasons(
                 continue
             target = scope.specs.get(dependency)
             if target is None:
-                if hidden_by_gap(dependency):
+                if _hidden_by_gap(scope, dependency):
                     uncertain = True
                     add("dependency_unverified", dependency)
                 else:
                     add("dependency_missing", dependency)
                 continue
-            if hidden_by_gap(dependency):
+            if _hidden_by_gap(scope, dependency):
                 uncertain = True
                 add("dependency_unverified", dependency)
                 continue
-            if dependency in unverified_ready:
-                uncertain = True
-                add("dependency_unverified", dependency)
-                visit(dependency, path + (dependency,))
-                continue
-            target_status = statuses.get(dependency)
+            target_status = target.status
             if target_status == "Draft":
                 add("dependency_draft", dependency)
                 continue
@@ -1413,6 +1416,11 @@ def _dependency_reasons(
                 uncertain = True
                 add("dependency_unverified", dependency)
                 continue
+            if target_status == "Ready" and prerequisite_check is not None:
+                code = prerequisite_check(dependency)
+                if code is not None:
+                    uncertain |= code == "dependency_unverified"
+                    add(code, dependency)
             visit(dependency, path + (dependency,))
 
     visit(feature, (feature,))
@@ -1577,8 +1585,8 @@ def _run_mode(mode: str, root: Path, payload: Mapping[str, object]) -> dict:
         return measure_inputs(root, payload)
     if mode == "measure":
         return measure_output(payload)
-    if mode == "report":
-        return freshness_report(root, _feature(payload.get("feature_dir")))
+    if mode == "validate-targets":
+        return {"status": "ok", "specs": _validate_targets(root, payload)}
     if mode == "lifecycle":
         return apply_lifecycle(root, payload)
     raise ValueError(f"Unknown status helper mode: {mode}")
@@ -1586,15 +1594,8 @@ def _run_mode(mode: str, root: Path, payload: Mapping[str, object]) -> dict:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("begin", "read", "measure", "report", "lifecycle", "revalidate"))
+    parser.add_argument("mode", choices=("begin", "read", "measure", "lifecycle", "validate-targets"))
     args = parser.parse_args(argv)
-
-    if args.mode == "revalidate":
-        result, exit_code, diagnostics = _run_revalidation(Path.cwd().resolve())
-        print(json.dumps(result, sort_keys=True))
-        for diagnostic in diagnostics:
-            print(diagnostic, file=sys.stderr)
-        return exit_code
 
     try:
         payload = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))

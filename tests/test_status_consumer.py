@@ -67,17 +67,18 @@ class InstalledStatusConsumerTests(unittest.TestCase):
         shutil.copyfile(STATUS_SCRIPT, installation / "status.py")
         return installation / "status.py"
 
-    def run_revalidate(self, project, script):
+    def run_selected(self, project, script, feature):
         return subprocess.run(
-            [sys.executable, str(script), "revalidate"],
-            cwd=project, capture_output=True, text=True, check=False,
+            [sys.executable, str(script), "validate-targets"],
+            cwd=project, input=json.dumps({"feature_dir": str(feature)}),
+            capture_output=True, text=True, check=False,
         )
 
     def test_installed_runner_keeps_evidence_fresh_after_relocation_and_crlf_checkout(self):
         self.record("plan", "# Plan\n")
         self.record("tasks", "# Tasks\n- [ ] Work\n")
         installed_script = self.install_status_helper(self.root)
-        original = self.run_revalidate(self.root, installed_script)
+        original = self.run_selected(self.root, installed_script, self.feature)
         self.assertEqual(original.returncode, 0, original.stderr)
 
         relocated = self.root.parent / f"{self.root.name}-checkout"
@@ -88,41 +89,37 @@ class InstalledStatusConsumerTests(unittest.TestCase):
             path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
 
         relocated_script = relocated / ".specify" / "extensions" / "factory" / "scripts" / "status.py"
-        completed = self.run_revalidate(relocated, relocated_script)
+        completed = self.run_selected(relocated, relocated_script, feature)
 
         self.assertEqual(completed.returncode, 0, completed.stderr)
         result = json.loads(completed.stdout)
         self.assertEqual(result, json.loads(original.stdout))
-        self.assertEqual(result["status"], "complete")
+        self.assertEqual(result["status"], "ok")
         self.assertEqual(result["specs"], [{
-            "feature": "specs/001-ready", "outcome": "retained", "reasons": []
+            "feature": "specs/001-ready", "outcome": "unchanged", "reasons": [],
+            "diagnostics": [],
         }])
 
-    def test_installed_runner_distinguishes_verified_empty_from_unverified_status(self):
+    def test_installed_adapter_distinguishes_draft_from_unverified_status(self):
         script = self.install_status_helper(self.root)
         spec_path = self.feature / "spec.md"
         spec_path.write_bytes(b"# Consumer\n\n**Status**: Draft\n\nRequirement.\n")
 
-        empty = self.run_revalidate(self.root, script)
+        empty = self.run_selected(self.root, script, self.feature)
 
         self.assertEqual(empty.returncode, 0, empty.stderr)
-        self.assertEqual(json.loads(empty.stdout), {
-            "schema_version": 1, "status": "complete", "specs": [], "issues": []
-        })
-        self.assertEqual(empty.stderr, "")
+        self.assertEqual(json.loads(empty.stdout)["specs"][0]["outcome"], "unchanged")
 
         spec_path.write_bytes(b"# Consumer\n\n**Status**: In Review\n\nRequirement.\n")
-        unverified = self.run_revalidate(self.root, script)
+        unverified = self.run_selected(self.root, script, self.feature)
 
-        self.assertEqual(unverified.returncode, 1)
-        self.assertEqual(json.loads(unverified.stdout), {
-            "schema_version": 1, "status": "incomplete", "specs": [],
-            "issues": [{"code": "status_unverified", "feature": "specs/001-ready"}],
-        })
-        self.assertIn("Status could not be verified", unverified.stderr)
+        self.assertEqual(unverified.returncode, 0)
+        item, = json.loads(unverified.stdout)["specs"]
+        self.assertEqual(item["outcome"], "inconclusive")
+        self.assertEqual(item["reasons"], [{"code": "status_unverified"}])
 
 
-class DirectRunnerContractTests(unittest.TestCase):
+class TargetedStatusAdapterTests(unittest.TestCase):
     def setUp(self):
         project = tempfile.TemporaryDirectory()
         self.addCleanup(project.cleanup)
@@ -176,11 +173,12 @@ class DirectRunnerContractTests(unittest.TestCase):
             json.dumps({"additional_roots": list(roots)}), encoding="utf-8"
         )
 
-    def run_revalidate(self, project=None, env=None):
+    def run_targets(self, *ids, project=None, env=None):
         project = project or self.root
         script = project / ".specify" / "extensions" / "factory" / "scripts" / "status.py"
         return subprocess.run(
-            [sys.executable, str(script), "revalidate"],
+            [sys.executable, str(script), "validate-targets"],
+            input=json.dumps({"spec_ids": ids}).encode("utf-8"),
             cwd=project, capture_output=True, check=False, env=env,
         )
 
@@ -197,7 +195,7 @@ class DirectRunnerContractTests(unittest.TestCase):
         self.assertTrue(stdout.endswith("\n"))
         self.assertEqual(stdout.count("\n"), 1)
         result = json.loads(stdout)
-        self.assertEqual(stdout, json.dumps(result, sort_keys=True) + os.linesep)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
         return result
 
     def outcomes(self, result):
@@ -212,48 +210,30 @@ class DirectRunnerContractTests(unittest.TestCase):
                 (factory / "spec-locations.json").write_text(value, encoding="utf-8")
                 before = self.snapshot()
 
-                completed = self.run_revalidate()
+                completed = self.run_targets("specs/001-unverified", "specs/002-missing")
 
-                self.assertEqual(completed.returncode, 2)
-                self.assertEqual(self.parse(completed), {
-                    "schema_version": 1, "status": "failed", "specs": [],
-                    "issues": [{"code": "invalid_spec_locations"}],
-                })
-                self.assertTrue(completed.stderr.strip())
+                items = self.parse(completed)["specs"]
+                self.assertEqual([item["outcome"] for item in items], ["inconclusive"] * 2)
+                self.assertEqual([item["reasons"][0]["code"] for item in items],
+                                 ["invalid_spec_locations"] * 2)
                 self.assertEqual(self.snapshot(), before)
 
-    def test_bounded_and_total_discovery_failure_are_incomplete_not_empty(self):
+    def test_discovery_failure_does_not_hide_unaffected_targets(self):
         self.add_spec("001-draft", state="Draft")
         self.configure_roots("product")
 
-        bounded = self.run_revalidate()
-
-        self.assertEqual(bounded.returncode, 1)
-        self.assertEqual(self.parse(bounded), {
-            "schema_version": 1, "status": "incomplete", "specs": [],
-            "issues": [{"code": "discovery_failed", "location": "product"}],
+        ids = ("product/002-unknown", "specs/001-draft")
+        bounded = self.run_targets(*ids)
+        self.assertEqual(self.outcomes(self.parse(bounded)), {
+            "product/002-unknown": "inconclusive", "specs/001-draft": "unchanged",
         })
-        self.assertIn(b"Could not inspect product", bounded.stderr)
 
         shutil.rmtree(self.root / "specs")
         (self.root / "specs").write_bytes(b"not a directory\n")
-        total = self.run_revalidate()
-
-        self.assertEqual(total.returncode, 1)
-        self.assertEqual(self.parse(total), {
-            "schema_version": 1, "status": "incomplete", "specs": [],
-            "issues": [
-                {"code": "discovery_failed", "location": "product"},
-                {"code": "discovery_failed", "location": "specs"},
-            ],
+        total = self.run_targets(*ids)
+        self.assertEqual(self.outcomes(self.parse(total)), {
+            "product/002-unknown": "inconclusive", "specs/001-draft": "inconclusive",
         })
-
-        (self.root / "specs").unlink()
-        self.configure_roots()
-        self.add_spec("001-draft", state="Draft")
-        empty = self.run_revalidate()
-        self.assertEqual(empty.returncode, 0)
-        self.assertEqual(self.parse(empty)["status"], "complete")
 
     @unittest.skipIf(os.name == "nt", "POSIX file permissions are required to make spec.md unreadable.")
     def test_unreadable_spec_is_incomplete_without_ready_candidate(self):
@@ -263,14 +243,11 @@ class DirectRunnerContractTests(unittest.TestCase):
         spec.chmod(0)
         self.addCleanup(spec.chmod, 0o644)
 
-        completed = self.run_revalidate()
+        completed = self.run_targets("specs/001-hidden")
 
-        self.assertEqual(completed.returncode, 1)
-        self.assertEqual(self.parse(completed), {
-            "schema_version": 1, "status": "incomplete", "specs": [],
-            "issues": [{"code": "spec_unreadable", "feature": "specs/001-hidden"}],
-        })
-        self.assertIn(b"spec.md could not be read", completed.stderr)
+        item, = self.parse(completed)["specs"]
+        self.assertEqual(item["outcome"], "inconclusive")
+        self.assertEqual(item["reasons"], [{"code": "spec_unreadable"}])
 
     def test_deterministic_result_across_equivalent_checkouts_and_noop_repeat(self):
         self.record_fresh(self.add_spec("001-retained"))
@@ -279,26 +256,27 @@ class DirectRunnerContractTests(unittest.TestCase):
         copy = self.base / "other checkout"
         shutil.copytree(self.root, copy)
 
-        first = self.run_revalidate()
-        second = self.run_revalidate(copy)
+        ids = ("specs/003-inconclusive", "specs/001-retained", "specs/002-demoted")
+        first = self.run_targets(*ids)
+        second = self.run_targets(*ids, project=copy)
 
-        self.assertEqual(first.returncode, 1, first.stderr)
         self.assertEqual(first.stdout, second.stdout)
-        self.assertEqual(first.stderr.replace(b"\r\n", b"\n"), second.stderr.replace(b"\r\n", b"\n"))
         result = self.parse(first)
+        self.assertEqual(tuple(self.outcomes(result)), ids)
         self.assertEqual(self.outcomes(result), {
-            "specs/001-retained": "retained",
-            "specs/002-demoted": "demoted",
+            "specs/001-retained": "unchanged",
+            "specs/002-demoted": "corrected",
             "specs/003-inconclusive": "inconclusive",
         })
-        self.assertIn(b"artifact_missing", first.stderr)
-        self.assertIn(b"Depends on JSON array", first.stderr)
+        self.assertIn(b"artifact_missing", first.stdout)
+        self.assertIn(b"Depends on JSON array", first.stdout)
 
         settled = self.snapshot()
-        repeat = self.run_revalidate()
+        repeat = self.run_targets(*ids)
         self.assertEqual(self.snapshot(), settled)
         self.assertEqual(self.outcomes(self.parse(repeat)), {
-            "specs/001-retained": "retained",
+            "specs/001-retained": "unchanged",
+            "specs/002-demoted": "unchanged",
             "specs/003-inconclusive": "inconclusive",
         })
 
@@ -308,11 +286,12 @@ class DirectRunnerContractTests(unittest.TestCase):
         if os.name == "nt":
             env["SYSTEMROOT"] = os.environ.get("SYSTEMROOT", r"C:\Windows")
 
-        completed = self.run_revalidate(env=env)
+        completed = self.run_targets("specs/001-retained", env=env)
 
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertEqual(self.parse(completed)["specs"], [
-            {"feature": "specs/001-retained", "outcome": "retained", "reasons": []}
+            {"feature": "specs/001-retained", "outcome": "unchanged", "reasons": [],
+             "diagnostics": []}
         ])
 
     def test_write_failure_is_error_while_independent_demotion_applies_and_retry_recovers(self):
@@ -325,25 +304,22 @@ class DirectRunnerContractTests(unittest.TestCase):
         protected.chmod(stat.S_IREAD | (stat.S_IEXEC if os.name != "nt" else 0))
         self.addCleanup(lambda: protected.chmod(original_mode))
 
-        failed = self.run_revalidate()
-
-        self.assertEqual(failed.returncode, 1)
+        failed = self.run_targets("specs/001-blocked", "specs/002-independent")
         result = self.parse(failed)
         self.assertEqual(self.outcomes(result), {
-            "specs/001-blocked": "error", "specs/002-independent": "demoted",
+            "specs/001-blocked": "inconclusive", "specs/002-independent": "corrected",
         })
-        self.assertIn({"code": "status_write_failed"}, result["specs"][0]["reasons"])
-        self.assertIn(b"Status could not be safely changed", failed.stderr)
+        self.assertIn("status_write_failed", {item["code"] for item in result["specs"][0]["reasons"]})
         self.assertIn(b"**Status**: Ready", (blocked / "spec.md").read_bytes())
         self.assertEqual(
             sorted(path.name for path in blocked.iterdir()), ["spec.md", "tasks.md"]
         )
 
         protected.chmod(original_mode)
-        retry = self.run_revalidate()
+        retry = self.run_targets("specs/001-blocked")
 
         self.assertEqual(retry.returncode, 0, retry.stderr)
-        self.assertEqual(self.outcomes(self.parse(retry)), {"specs/001-blocked": "demoted"})
+        self.assertEqual(self.outcomes(self.parse(retry)), {"specs/001-blocked": "corrected"})
         self.assertIn(b"**Status**: Draft", (blocked / "spec.md").read_bytes())
 
 
@@ -368,8 +344,8 @@ if is_add and code == 0:
     root = Path.cwd()
     skill = root / ".github/skills/speckit-factory-status/SKILL.md"
     if fault == "stale-skill":
-        skill.write_text(skill.read_text(encoding="utf-8").replace(
-            "Only `complete` means", "Any result means"), encoding="utf-8")
+        with skill.open("a", encoding="utf-8") as handle:
+            handle.write("\nObsolete Status instructions.\n")
     elif fault == "missing-skill":
         skill.unlink()
     elif fault == "misdirect-hook":
@@ -525,7 +501,8 @@ class NativeUpgradeConsumerTests(unittest.TestCase):
         return result.returncode, json.loads(lines[-1]) if lines else None
 
     def report(self, project, feature):
-        result = self.helper(project, "report", {"feature_dir": str(feature)})
+        # Inspect the portable evidence directly; freshness is not a public Status mode.
+        result = status.freshness_report(project, feature)
         return {name: entry.get("state") for name, entry in result["artifacts"].items()}
 
     def build_v1_consumer(self, name):

@@ -35,9 +35,10 @@ run them or provide structured command results. Each hook reports `updated`,
 command may still succeed while Status remains stale; check that the hook ran before relying on
 the field. All seven lifecycle hooks and Graduate's finalization use `speckit.factory.status`.
 The Plan and Tasks pre-hooks call it to open evidence attempts. Verify no per-hook status
-skills remain. A bare `/speckit-factory-status` reports each artifact's freshness without
-writing files. Evidence is local to the checkout; if the agent cannot verify a matching
-generation attempt, don't infer freshness or block a valid lifecycle transition.
+skills remain. A bare `/speckit-factory-status` checks the selected feature and can correct
+an invalid Ready status. To check a batch, supply exact project-relative feature IDs.
+Evidence is portable; if the agent cannot verify a matching generation attempt, don't
+infer freshness or block a valid lifecycle transition.
 
 For self-host validation, install the same extension source in this checkout after checking for
 conflicts, then verify the `factory` extension and its registered commands and hooks:
@@ -60,13 +61,16 @@ python3 -m pip install -r requirements-dev.txt
 python3 -m unittest discover -s tests
 ```
 
-The freshness and readiness compatibility baseline is Spec Kit v1.4.8. The direct Status
-revalidation runner does not require the Spec Kit CLI, GitHub Actions, credentials or network
-access. For migration, use the target package's `scripts/upgrade.py`; native extension
+The freshness and readiness compatibility baseline is Spec Kit v1.4.8. The
+[Status command](../src/factory/README.md#check-and-correct-a-specs-status) is the
+only supported entry point for targeted validation; the former direct runner and
+structured result contract are retired. For evidence migration, use the target package's
+`scripts/upgrade.py`; native extension
 installation by itself does not invoke Factory conversion in v1.4.8. See the tagged
 [extension CLI contract](https://github.com/github/spec-kit/blob/v1.4.8/docs/extensions/cli.md#install-an-extension)
-and the [feature consumer matrix](../specs/009-portable-readiness-revalidation/quickstart.md)
-for fresh-checkout, v1 migration, failure-recovery and Windows/Linux validation steps.
+and the [targeted consumer guide](../specs/010-simplify-factory-status/quickstart.md)
+for Windows/Linux validation steps. The [009 matrix](../specs/009-portable-readiness-revalidation/quickstart.md)
+records the earlier evidence migration and portability checks.
 
 The workflow tests run a copy of `workflows/graduate.yml` with each phase launch replaced by
 `tests/graduate_dispatch.py`. They prove workflow control flow only. The launcher tests

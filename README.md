@@ -3,8 +3,8 @@
 A custom [Spec Kit extension](https://github.com/github/spec-kit/blob/main/docs/extensions/developing.md)
 with ID `factory`. In Copilot's skills layout, use [`/speckit-factory-graduate`](src/factory/README.md#graduate)
 to prepare an existing specification for implementation,
-[`/speckit-factory-status`](src/factory/README.md#spec-status-lifecycle) to report plan and task
-freshness or explicitly revalidate Ready specs, [`/speckit-factory-timestamp`](src/factory/README.md#timestamp) for UTC spec directory prefixes,
+[`/speckit-factory-status`](src/factory/README.md#check-and-correct-a-specs-status) to check and
+correct the Status of selected or named specs, [`/speckit-factory-timestamp`](src/factory/README.md#timestamp) for UTC spec directory prefixes,
 and [`/speckit-factory-prepare`](src/factory/README.md#prepare) to install and safely upgrade the
 bundled GitHub Actions workflows.
 Timestamp also runs automatically before native `/speckit-specify`; Graduate does not support layouts

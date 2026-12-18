@@ -16,7 +16,8 @@
   Do not switch or persist the selected feature.
 - Return one result per distinct requested target, in first occurrence order.
   Independent targets still receive results when a target is missing, ambiguous or unreadable.
-  A run-wide failure preventing evaluation must explain the failure without claiming any correction.
+  If a run-wide discovery failure prevents evaluation, report each distinct requested target
+  as `inconclusive` with the shared cause; do not claim any correction.
 
 | Outcome | Meaning |
 |---|---|

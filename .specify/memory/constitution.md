@@ -1,3 +1,15 @@
+<!--
+Sync Impact Report
+- Version change: 2.1.0 -> 2.2.0 (MINOR: materially expands development workflow guidance)
+- Modified principles: None.
+- Modified sections: Development Workflow and Quality Gates (plain Spec Kit development,
+  isolated Factory extension validation, author-set Status, and no Factory evidence in local specs).
+- Added sections: None.
+- Removed sections: None.
+- Deferred placeholders: None.
+- Follow-up: Add the operational guidance to AGENTS.md as a separate documentation edit.
+-->
+
 # Spec Kit Factory Constitution
 
 ## Project Mission
@@ -158,6 +170,16 @@ the extension source. Documentation and packaging metadata (such as the extensio
 
 ## Development Workflow and Quality Gates
 
+This repository MUST be developed with plain Spec Kit. Spec Kit Factory MUST NOT be installed
+into or executed against this repository.
+
+- Factory hooks or skills present in this repository's local Spec Kit configuration are out of
+  scope and MUST NOT be executed or emulated.
+- Specifications in this repository MUST retain their author-set `Status` and MUST NOT record
+  Factory evidence.
+- Factory behavior as an extension, including commands, hooks, evidence and `Status` handling,
+  MUST be validated only in separate consumer or disposable test projects.
+
 Substantive changes MUST follow the standard Spec Kit lifecycle:
 
 1. **Specify**: capture requirements and acceptance criteria.
@@ -192,4 +214,4 @@ Quality gates:
 - Compliance MUST be checked during planning and review; unresolved violations block
   implementation or merge.
 
-**Version**: 2.1.0 | **Ratified**: 2026-12-15 | **Last Amended**: 2026-12-17
+**Version**: 2.2.0 | **Ratified**: 2026-12-15 | **Last Amended**: 2026-12-18

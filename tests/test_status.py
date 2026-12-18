@@ -771,6 +771,12 @@ class RevalidationTests(unittest.TestCase):
         self.record(feature, "plan", "# Plan\n")
         self.record(feature, "tasks", "# Tasks\n" + tasks)
 
+    def validate(self, *ids, root=None):
+        root = root or self.root
+        ids = ids or tuple(sorted(path.parent.relative_to(root).as_posix()
+                                  for path in root.rglob("spec.md")))
+        return {"specs": status._validate_targets(root, {"spec_ids": list(ids)})}
+
     def test_inventory_ignores_literals_comments_and_quotes_and_flags_unterminated_regions(self):
         with tempfile.TemporaryDirectory() as directory:
             feature = Path(directory)
@@ -799,16 +805,14 @@ class RevalidationTests(unittest.TestCase):
             self.make_fresh(feature)
         (prerequisite / "plan.md").write_text("# Changed after generation\n", encoding="utf-8")
 
-        result, exit_code, _ = status._run_revalidation(self.root)
+        result = self.validate()
 
-        self.assertEqual(exit_code, 0)
-        self.assertEqual(result["status"], "complete")
         self.assertEqual(
             [(item["feature"], item["outcome"]) for item in result["specs"]],
             [
-                ("specs/001-dependent", "demoted"),
-                ("specs/002-middle", "demoted"),
-                ("specs/003-prerequisite", "demoted"),
+                ("specs/001-dependent", "corrected"),
+                ("specs/002-middle", "corrected"),
+                ("specs/003-prerequisite", "corrected"),
             ],
         )
         for feature in (dependent, middle, prerequisite):
@@ -828,20 +832,62 @@ class RevalidationTests(unittest.TestCase):
             return original_replace(source, destination)
 
         with mock.patch.object(status.os, "replace", fail_prerequisite):
-            failed, failed_exit, _ = status._run_revalidation(self.root)
+            failed = self.validate(root=self.root)
 
-        self.assertEqual(failed_exit, 1)
         self.assertEqual(
             [(item["feature"], item["outcome"]) for item in failed["specs"]],
-            [("specs/001-dependent", "inconclusive"), ("specs/002-prerequisite", "error")],
+            [("specs/001-dependent", "inconclusive"), ("specs/002-prerequisite", "inconclusive")],
         )
         self.assertIn(b"**Status**: Ready", (dependent / "spec.md").read_bytes())
         self.assertIn(b"**Status**: Ready", (prerequisite / "spec.md").read_bytes())
 
-        recovered, recovered_exit, _ = status._run_revalidation(self.root)
+        recovered = self.validate(root=self.root)
 
-        self.assertEqual(recovered_exit, 0)
-        self.assertTrue(all(item["outcome"] == "demoted" for item in recovered["specs"]))
+        self.assertTrue(all(item["outcome"] == "corrected" for item in recovered["specs"]))
+
+    def test_confirmed_unnamed_prerequisite_failure_corrects_only_the_target(self):
+        dependent = self.add_spec("001-target", dependencies=("specs/002-middle",))
+        middle = self.add_spec("002-middle", dependencies=("specs/003-prerequisite",))
+        prerequisite = self.add_spec("003-prerequisite")
+        for feature in (dependent, middle, prerequisite):
+            self.make_fresh(feature)
+        plan = prerequisite / "plan.md"
+        plan.write_bytes(b"# Stale\n")
+        unnamed = {feature / "spec.md": (feature / "spec.md").read_bytes()
+                   for feature in (middle, prerequisite)}
+
+        result = self.validate("specs/001-target", "specs/099-missing", "specs/001-target")
+
+        self.assertEqual(list(self.outcomes(result).items()), [
+            ("specs/001-target", "corrected"), ("specs/099-missing", "inconclusive"),
+        ])
+        self.assertEqual(self.codes(result, "specs/001-target"), {"dependency_not_ready"})
+        self.assertTrue(all(path.read_bytes() == before for path, before in unnamed.items()))
+
+    def test_unnamed_prerequisite_drift_blocks_only_the_dependent_write(self):
+        dependent = self.add_spec("001-target", dependencies=("specs/003-prerequisite",))
+        independent = self.add_spec("002-independent")
+        prerequisite = self.add_spec("003-prerequisite")
+        for feature in (dependent, prerequisite):
+            self.make_fresh(feature)
+        plan = prerequisite / "plan.md"
+        fresh = plan.read_bytes()
+        plan.write_bytes(b"# Stale\n")
+        original_guarded = status._guarded_status
+
+        def restore_before_write(path, content, target, verify):
+            if path == dependent / "spec.md":
+                plan.write_bytes(fresh)
+            return original_guarded(path, content, target, verify)
+
+        with mock.patch.object(status, "_guarded_status", restore_before_write):
+            result = self.validate("specs/001-target", "specs/002-independent")
+
+        self.assertEqual(self.outcomes(result), {
+            "specs/001-target": "inconclusive", "specs/002-independent": "corrected",
+        })
+        self.assertIn(b"**Status**: Ready", (dependent / "spec.md").read_bytes())
+        self.assertIn(b"**Status**: Draft", (independent / "spec.md").read_bytes())
 
     def test_all_checked_real_tasks_demote_but_example_checkboxes_do_not(self):
         feature = self.add_spec("001-example")
@@ -851,25 +897,20 @@ class RevalidationTests(unittest.TestCase):
             "<!-- - [ ] Comment example -->\n",
         )
 
-        result, exit_code, _ = status._run_revalidation(self.root)
+        result = self.validate()
 
-        self.assertEqual(exit_code, 0)
-        self.assertEqual(result["specs"][0]["outcome"], "demoted")
+        self.assertEqual(result["specs"][0]["outcome"], "corrected")
         self.assertIn(
             {"code": "no_unchecked_tasks"}, result["specs"][0]["reasons"]
         )
 
-    def test_unverified_status_without_ready_candidate_is_incomplete_not_empty_success(self):
+    def test_unverified_status_has_an_inconclusive_target_result(self):
         feature = self.add_spec("001-example", state="In Review")
 
-        result, exit_code, _ = status._run_revalidation(self.root)
+        result = self.validate()
 
-        self.assertEqual(exit_code, 1)
-        self.assertEqual(result["status"], "incomplete")
-        self.assertEqual(result["specs"], [])
-        self.assertEqual(
-            result["issues"], [{"code": "status_unverified", "feature": "specs/001-example"}]
-        )
+        self.assertEqual(self.outcomes(result), {"specs/001-example": "inconclusive"})
+        self.assertEqual(self.codes(result, "specs/001-example"), {"status_unverified"})
         self.assertEqual((feature / "spec.md").read_text(encoding="utf-8").splitlines()[2],
                          "**Status**: In Review")
 
@@ -885,14 +926,10 @@ class RevalidationTests(unittest.TestCase):
             return original_guarded_status(path, content, target, verify)
 
         with mock.patch.object(status, "_guarded_status", change_tasks_before_write):
-            result, exit_code, _ = status._run_revalidation(self.root)
+            result = self.validate()
 
-        self.assertEqual(exit_code, 1)
-        self.assertEqual(result["status"], "incomplete")
-        self.assertEqual(result["specs"][0]["outcome"], "error")
-        self.assertIn(
-            {"code": "spec_changed"}, result["specs"][0]["reasons"]
-        )
+        self.assertEqual(result["specs"][0]["outcome"], "inconclusive")
+        self.assertIn("spec_changed", self.codes(result, "specs/001-example"))
         self.assertIn(b"**Status**: Ready", (feature / "spec.md").read_bytes())
 
     def test_concurrent_freshness_record_change_prevents_guarded_demotion(self):
@@ -908,11 +945,10 @@ class RevalidationTests(unittest.TestCase):
             return original_guarded_status(path, content, target, verify)
 
         with mock.patch.object(status, "_guarded_status", change_record_before_write):
-            result, exit_code, _ = status._run_revalidation(self.root)
+            result = self.validate()
 
-        self.assertEqual(exit_code, 1)
-        self.assertEqual(result["specs"][0]["outcome"], "error")
-        self.assertIn({"code": "spec_changed"}, result["specs"][0]["reasons"])
+        self.assertEqual(result["specs"][0]["outcome"], "inconclusive")
+        self.assertIn("spec_changed", self.codes(result, "specs/001-example"))
         self.assertIn(b"**Status**: Ready", (feature / "spec.md").read_bytes())
 
     def test_concurrent_plan_change_prevents_guarded_demotion(self):
@@ -926,11 +962,10 @@ class RevalidationTests(unittest.TestCase):
             return original_guarded_status(path, content, target, verify)
 
         with mock.patch.object(status, "_guarded_status", change_plan_before_write):
-            result, exit_code, _ = status._run_revalidation(self.root)
+            result = self.validate()
 
-        self.assertEqual(exit_code, 1)
-        self.assertEqual(result["specs"][0]["outcome"], "error")
-        self.assertIn({"code": "spec_changed"}, result["specs"][0]["reasons"])
+        self.assertEqual(result["specs"][0]["outcome"], "inconclusive")
+        self.assertIn("spec_changed", self.codes(result, "specs/001-example"))
         self.assertIn(b"**Status**: Ready", (feature / "spec.md").read_bytes())
 
     def test_unreadable_case_alias_defers_dependency_demotion(self):
@@ -951,17 +986,10 @@ class RevalidationTests(unittest.TestCase):
             return original_read_bytes(path)
 
         with mock.patch.object(Path, "read_bytes", fail_alias):
-            result, exit_code, _ = status._run_revalidation(self.root)
+            result = self.validate("specs/001-dependent")
 
-        self.assertEqual(exit_code, 1)
-        self.assertEqual(result["status"], "incomplete")
-        self.assertEqual(
-            result["specs"],
-            [{
-                "feature": "specs/001-dependent", "outcome": "inconclusive",
-                "reasons": [{"code": "dependency_unverified", "dependency": "specs/Feature"}],
-            }],
-        )
+        self.assertEqual(self.outcomes(result), {"specs/001-dependent": "inconclusive"})
+        self.assertEqual(self.codes(result, "specs/001-dependent"), {"dependency_unverified"})
         self.assertIn(b"**Status**: Ready", (dependent / "spec.md").read_bytes())
 
     def test_unreadable_spec_without_ready_candidate_is_incomplete(self):
@@ -975,28 +1003,23 @@ class RevalidationTests(unittest.TestCase):
             return original_read_bytes(path)
 
         with mock.patch.object(Path, "read_bytes", fail_spec_read):
-            result, exit_code, _ = status._run_revalidation(self.root)
+            result = self.validate()
 
-        self.assertEqual(exit_code, 1)
-        self.assertEqual(result["status"], "incomplete")
-        self.assertEqual(result["specs"], [])
-        self.assertEqual(
-            result["issues"], [{"code": "spec_unreadable", "feature": "specs/001-example"}]
-        )
+        self.assertEqual(self.outcomes(result), {"specs/001-example": "inconclusive"})
+        self.assertEqual(self.codes(result, "specs/001-example"), {"spec_unreadable"})
 
-    def test_verified_empty_scope_is_complete_and_cli_emits_contract_result(self):
+    def test_verified_draft_is_unchanged_and_legacy_modes_are_rejected(self):
         feature = self.add_spec("001-example", state="Draft")
-        result, exit_code, _ = status._run_revalidation(self.root)
-        self.assertEqual((exit_code, result["status"], result["specs"], result["issues"]),
-                         (0, "complete", [], []))
-
-        completed = subprocess.run(
-            [sys.executable, str(SCRIPT), "revalidate"],
-            cwd=self.root, capture_output=True, text=True, check=False,
-        )
-
-        self.assertEqual(completed.returncode, 0)
-        self.assertEqual(json.loads(completed.stdout), result)
+        result = self.validate()
+        self.assertEqual(self.outcomes(result), {"specs/001-example": "unchanged"})
+        for mode in ("revalidate", "report"):
+            with self.subTest(mode=mode):
+                completed = subprocess.run(
+                    [sys.executable, str(SCRIPT), mode],
+                    cwd=self.root, capture_output=True, text=True, check=False,
+                )
+                self.assertNotEqual(completed.returncode, 0)
+                self.assertIn("invalid choice", completed.stderr)
         self.assertIn("**Status**: Draft", (feature / "spec.md").read_bytes().decode())
 
     def test_invalid_configuration_fails_before_status_writes(self):
@@ -1007,33 +1030,29 @@ class RevalidationTests(unittest.TestCase):
             '{"additional_roots":["../outside"]}', encoding="utf-8"
         )
 
-        result, exit_code, _ = status._run_revalidation(self.root)
+        result = self.validate("specs/001-example", "specs/002-missing", "specs/001-example")
 
-        self.assertEqual(exit_code, 2)
-        self.assertEqual(result, {
-            "schema_version": 1, "status": "failed", "specs": [],
-            "issues": [{"code": "invalid_spec_locations"}],
-        })
+        self.assertEqual(list(self.outcomes(result).items()), [
+            ("specs/001-example", "inconclusive"), ("specs/002-missing", "inconclusive"),
+        ])
+        for identity in self.outcomes(result):
+            self.assertEqual(self.codes(result, identity), {"invalid_spec_locations"})
         self.assertIn(b"**Status**: Ready", (feature / "spec.md").read_bytes())
 
-    def test_discovery_gap_is_incomplete_even_without_ready_candidates(self):
-        self.add_spec("specs/001-draft", state="Draft")
+    def test_discovery_gap_is_inconclusive_for_the_affected_target_only(self):
+        self.add_spec("001-draft", state="Draft")
         factory = self.root / ".specify" / "factory"
         factory.mkdir()
         (factory / "spec-locations.json").write_text(
             '{"additional_roots":["product/features"]}', encoding="utf-8"
         )
 
-        result, exit_code, _ = status._run_revalidation(self.root)
+        result = self.validate("product/features/missing", "specs/001-draft")
 
-        self.assertEqual(exit_code, 1)
-        self.assertEqual(result["status"], "incomplete")
-        self.assertEqual(result["specs"], [])
-        self.assertEqual(
-            result["issues"], [
-                {"code": "discovery_failed", "location": "product/features"}
-            ],
-        )
+        self.assertEqual(self.outcomes(result), {
+            "product/features/missing": "inconclusive", "specs/001-draft": "unchanged",
+        })
+        self.assertEqual(self.codes(result, "product/features/missing"), {"discovery_failed"})
 
     def configure_roots(self, *roots):
         factory = self.root / ".specify" / "factory"
@@ -1064,14 +1083,16 @@ class RevalidationTests(unittest.TestCase):
             self.make_fresh(feature)
         self.configure_roots("product/features", "specs/003-resolved/nested")
 
-        result, exit_code, _ = status._run_revalidation(self.root)
+        result = self.validate(*(
+            feature.relative_to(self.root).as_posix()
+            for feature in (hidden_target, conflicting, unrelated_blocked, unrelated_valid)
+        ))
 
-        self.assertEqual(exit_code, 1)
         self.assertEqual(self.outcomes(result), {
             "specs/001-hidden-target": "inconclusive",
             "specs/002-conflicting": "inconclusive",
-            "specs/004-unrelated": "demoted",
-            "specs/006-valid": "retained",
+            "specs/004-unrelated": "corrected",
+            "specs/006-valid": "unchanged",
         })
         self.assertEqual(self.codes(result, "specs/001-hidden-target"), {"dependency_unverified"})
         self.assertEqual(self.codes(result, "specs/002-conflicting"), {"dependency_unverified"})
@@ -1079,7 +1100,7 @@ class RevalidationTests(unittest.TestCase):
         for feature in (hidden_target, conflicting, unrelated_valid):
             self.assertIn(b"**Status**: Ready", (feature / "spec.md").read_bytes())
 
-    def test_feature_selection_does_not_change_revalidation(self):
+    def test_explicit_target_works_without_selection_and_ignores_existing_selection(self):
         selected = self.add_spec("001-selected")
         other = self.add_spec("002-other")
         for feature in (selected, other):
@@ -1088,18 +1109,17 @@ class RevalidationTests(unittest.TestCase):
         baseline_root = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: shutil.rmtree(baseline_root, ignore_errors=True))
         shutil.copytree(self.root, baseline_root, dirs_exist_ok=True)
-        baseline, baseline_exit, _ = status._run_revalidation(baseline_root)
+        baseline = self.validate("specs/002-other", root=baseline_root)
 
         (self.root / ".specify" / "feature.json").write_text(
             json.dumps({"feature_directory": "specs/001-selected"}), encoding="utf-8"
         )
         with mock.patch.dict(os.environ, {"SPECIFY_FEATURE": "001-selected"}):
-            result, exit_code, _ = status._run_revalidation(self.root)
+            result = self.validate("specs/002-other")
 
-        self.assertEqual((result, exit_code), (baseline, baseline_exit))
-        self.assertEqual(self.outcomes(result), {
-            "specs/001-selected": "retained", "specs/002-other": "demoted",
-        })
+        self.assertEqual(result, baseline)
+        self.assertEqual(self.outcomes(result), {"specs/002-other": "corrected"})
+        self.assertIn(b"**Status**: Ready", (selected / "spec.md").read_bytes())
 
     def test_revalidation_applies_every_dependency_rule_across_configured_locations(self):
         features = {
@@ -1135,20 +1155,19 @@ class RevalidationTests(unittest.TestCase):
         (features["009-missing-artifact"] / "tasks.md").unlink()
         before = (features["010-unterminated"] / "spec.md").read_bytes()
 
-        result, exit_code, _ = status._run_revalidation(self.root)
+        result = self.validate("product/features/custom", *(f"specs/{name}" for name in features))
 
-        self.assertEqual(exit_code, 1)
         self.assertEqual(self.outcomes(result), {
-            "product/features/custom": "retained",
-            "specs/001-missing": "demoted",
-            "specs/002-self": "demoted",
-            "specs/003-draft": "demoted",
-            "specs/004-completed": "retained",
+            "product/features/custom": "unchanged",
+            "specs/001-missing": "corrected",
+            "specs/002-self": "corrected",
+            "specs/003-draft": "corrected",
+            "specs/004-completed": "unchanged",
             "specs/005-malformed": "inconclusive",
-            "specs/006-transitive": "demoted",
-            "specs/007-middle": "demoted",
-            "specs/008-stale": "demoted",
-            "specs/009-missing-artifact": "demoted",
+            "specs/006-transitive": "corrected",
+            "specs/007-middle": "corrected",
+            "specs/008-stale": "corrected",
+            "specs/009-missing-artifact": "corrected",
             "specs/010-unterminated": "inconclusive",
         })
         for feature, code in (
@@ -1189,32 +1208,49 @@ class RevalidationTests(unittest.TestCase):
             return original_read_bytes(path)
 
         with mock.patch.object(Path, "read_bytes", fail_plan):
-            failed, failed_exit, diagnostics = status._run_revalidation(self.root)
+            failed = self.validate(root=self.root)
 
-        self.assertEqual(failed_exit, 1)
         self.assertEqual(self.outcomes(failed), {
             "specs/001-unknown": "inconclusive",
             "specs/002-after-unknown": "inconclusive",
-            "specs/003-unreadable": "error",
+            "specs/003-unreadable": "inconclusive",
             "specs/004-after-unreadable": "inconclusive",
-            "specs/005-independent": "demoted",
+            "specs/005-independent": "corrected",
         })
         self.assertEqual(self.codes(failed, "specs/001-unknown"), {"artifact_unknown"})
         self.assertIn("artifact_read_failed", self.codes(failed, "specs/003-unreadable"))
-        self.assertTrue(any("003-unreadable" in line for line in diagnostics))
+        self.assertTrue(any(
+            "injected artifact read failure" in message
+            for item in failed["specs"] for message in item["diagnostics"]
+        ))
         for feature in (unknown, after_unknown, unreadable, after_unreadable):
             self.assertIn(b"**Status**: Ready", (feature / "spec.md").read_bytes())
 
         self.record(unknown, "plan", "# Plan\n")
-        recovered, recovered_exit, _ = status._run_revalidation(self.root)
+        recovered = self.validate(root=self.root)
 
-        self.assertEqual(recovered_exit, 0)
-        self.assertEqual(set(self.outcomes(recovered).values()), {"retained"})
-        self.assertNotIn("specs/005-independent", self.outcomes(recovered))
+        self.assertEqual(set(self.outcomes(recovered).values()), {"unchanged"})
         snapshot = {path: path.read_bytes() for path in self.root.rglob("*.md")}
-        repeated, repeated_exit, _ = status._run_revalidation(self.root)
-        self.assertEqual((repeated, repeated_exit), (recovered, recovered_exit))
+        repeated = self.validate(root=self.root)
+        self.assertEqual(repeated, recovered)
         self.assertEqual({path: path.read_bytes() for path in self.root.rglob("*.md")}, snapshot)
+
+    def test_confirmed_missing_artifact_can_correct_despite_an_unreadable_other_artifact(self):
+        feature = self.add_spec("001-target")
+        self.make_fresh(feature)
+        (feature / "tasks.md").unlink()
+        read_bytes = Path.read_bytes
+
+        def guarded_read(path):
+            if path == feature / "plan.md":
+                raise PermissionError("injected unreadable plan")
+            return read_bytes(path)
+
+        with mock.patch.object(Path, "read_bytes", guarded_read):
+            result = self.validate("specs/001-target")
+
+        self.assertEqual(self.outcomes(result), {"specs/001-target": "corrected"})
+        self.assertEqual(self.codes(result, "specs/001-target"), {"artifact_missing"})
 
 
 class LifecycleTests(unittest.TestCase):
