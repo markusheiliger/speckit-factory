@@ -1,4 +1,148 @@
 installed: []
 settings:
   auto_execute_hooks: true
-hooks: {}
+hooks:
+  before_constitution:
+  - extension: dev
+    command: dev-spec-status
+    enabled: true
+    optional: false
+    priority: 10
+    prompt: Evaluate the Status of the spec this command targets
+    description: Repository-local Status evaluation (constitution v2.4.0)
+  after_constitution:
+  - extension: dev
+    command: dev-spec-status
+    enabled: true
+    optional: false
+    priority: 10
+    prompt: Evaluate the Status of the spec this command targets
+    description: Repository-local Status evaluation (constitution v2.4.0)
+  before_specify:
+  - extension: dev
+    command: dev-spec-status
+    enabled: true
+    optional: false
+    priority: 10
+    prompt: Evaluate the Status of the spec this command targets
+    description: Repository-local Status evaluation (constitution v2.4.0)
+  after_specify:
+  - extension: dev
+    command: dev-spec-status
+    enabled: true
+    optional: false
+    priority: 10
+    prompt: Evaluate the Status of the spec this command targets
+    description: Repository-local Status evaluation (constitution v2.4.0)
+  before_clarify:
+  - extension: dev
+    command: dev-spec-status
+    enabled: true
+    optional: false
+    priority: 10
+    prompt: Evaluate the Status of the spec this command targets
+    description: Repository-local Status evaluation (constitution v2.4.0)
+  after_clarify:
+  - extension: dev
+    command: dev-spec-status
+    enabled: true
+    optional: false
+    priority: 10
+    prompt: Evaluate the Status of the spec this command targets
+    description: Repository-local Status evaluation (constitution v2.4.0)
+  before_plan:
+  - extension: dev
+    command: dev-spec-status
+    enabled: true
+    optional: false
+    priority: 10
+    prompt: Evaluate the Status of the spec this command targets
+    description: Repository-local Status evaluation (constitution v2.4.0)
+  after_plan:
+  - extension: dev
+    command: dev-spec-status
+    enabled: true
+    optional: false
+    priority: 10
+    prompt: Evaluate the Status of the spec this command targets
+    description: Repository-local Status evaluation (constitution v2.4.0)
+  before_tasks:
+  - extension: dev
+    command: dev-spec-status
+    enabled: true
+    optional: false
+    priority: 10
+    prompt: Evaluate the Status of the spec this command targets
+    description: Repository-local Status evaluation (constitution v2.4.0)
+  after_tasks:
+  - extension: dev
+    command: dev-spec-status
+    enabled: true
+    optional: false
+    priority: 10
+    prompt: Evaluate the Status of the spec this command targets
+    description: Repository-local Status evaluation (constitution v2.4.0)
+  before_checklist:
+  - extension: dev
+    command: dev-spec-status
+    enabled: true
+    optional: false
+    priority: 10
+    prompt: Evaluate the Status of the spec this command targets
+    description: Repository-local Status evaluation (constitution v2.4.0)
+  after_checklist:
+  - extension: dev
+    command: dev-spec-status
+    enabled: true
+    optional: false
+    priority: 10
+    prompt: Evaluate the Status of the spec this command targets
+    description: Repository-local Status evaluation (constitution v2.4.0)
+  before_analyze:
+  - extension: dev
+    command: dev-spec-status
+    enabled: true
+    optional: false
+    priority: 10
+    prompt: Evaluate the Status of the spec this command targets
+    description: Repository-local Status evaluation (constitution v2.4.0)
+  after_analyze:
+  - extension: dev
+    command: dev-spec-status
+    enabled: true
+    optional: false
+    priority: 10
+    prompt: Evaluate the Status of the spec this command targets
+    description: Repository-local Status evaluation (constitution v2.4.0)
+  before_implement:
+  - extension: dev
+    command: dev-spec-status
+    enabled: true
+    optional: false
+    priority: 10
+    prompt: Evaluate the Status of the spec this command targets
+    description: Repository-local Status evaluation (constitution v2.4.0)
+  after_implement:
+  - extension: dev
+    command: dev-spec-status
+    enabled: true
+    optional: false
+    priority: 10
+    prompt: Evaluate the Status of the spec this command targets
+    description: Repository-local Status evaluation (constitution v2.4.0)
+  before_converge:
+  - extension: dev
+    command: dev-spec-status
+    enabled: true
+    optional: false
+    priority: 10
+    prompt: Evaluate the Status of the spec this command targets
+    description: Repository-local Status evaluation (constitution v2.4.0)
+  after_converge:
+  - extension: dev
+    command: dev-spec-status
+    enabled: true
+    optional: false
+    priority: 10
+    prompt: Evaluate the Status of the spec this command targets
+    description: Repository-local Status evaluation (constitution v2.4.0)
