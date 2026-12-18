@@ -3,11 +3,13 @@
 # state; this workflow only runs the phases it requests. The workflow never pauses: it ends when
 # the controller stops (questions pending, a result reached, or a failure recorded), and the
 # command starts a new run to continue.
+# The python input is the only placeholder in a run line; Spec Kit accepts only its fixed values,
+# and every other input reaches the helpers only through env.
 schema_version: '1.0'
 workflow:
   id: speckit-factory-graduate
   name: Graduate
-  version: 0.3.0
+  version: 0.4.0
   author: Markus Heiliger
   description: Drives an existing feature specification to ready-to-implement.
   integration: copilot
@@ -27,10 +29,16 @@ inputs:
   holder:
     type: string
     default: ''
+  python:
+    type: string
+    enum: ['python3', 'python', 'py -3', '.venv\Scripts\python.exe', '.venv/bin/python', '"%SPECKIT_PYTHON_EXECUTABLE%"', '"%SPECKIT_PYTHON%"', '"$SPECKIT_PYTHON_EXECUTABLE"', '"$SPECKIT_PYTHON"']
+    default: python3
+    description: Python 3 interpreter for the helper steps, chosen by the command's preflight.
 steps:
 - id: begin
   type: shell
-  run: python3 -c "import os,runpy,sys; sys.argv=['graduate.py','begin']; runpy.run_path(os.path.join(os.environ['SPECKIT_WORKFLOW_DIR'], 'graduate.py'), run_name='__main__')"
+  run: >-
+    {{ inputs.python }} -c "import os,runpy,sys; sys.argv=['graduate.py','begin']; runpy.run_path(os.path.join(os.environ['SPECKIT_WORKFLOW_DIR'], 'graduate.py'), run_name='__main__')"
   timeout: 60
   output_format: json
   output_encoding: utf-8
@@ -45,7 +53,8 @@ steps:
   steps:
   - id: decide
     type: shell
-    run: python3 -c "import os,runpy,sys; sys.argv=['graduate.py','next']; runpy.run_path(os.path.join(os.environ['SPECKIT_WORKFLOW_DIR'], 'graduate.py'), run_name='__main__')"
+    run: >-
+      {{ inputs.python }} -c "import os,runpy,sys; sys.argv=['graduate.py','next']; runpy.run_path(os.path.join(os.environ['SPECKIT_WORKFLOW_DIR'], 'graduate.py'), run_name='__main__')"
     timeout: 60
     output_format: json
     output_encoding: utf-8
@@ -58,7 +67,8 @@ steps:
     then:
     - id: phase
       type: shell
-      run: python3 -c "import os,runpy; runpy.run_path(os.path.join(os.environ['SPECKIT_WORKFLOW_DIR'], 'phase.py'), run_name='__main__')"
+      run: >-
+        {{ inputs.python }} -c "import os,runpy; runpy.run_path(os.path.join(os.environ['SPECKIT_WORKFLOW_DIR'], 'phase.py'), run_name='__main__')"
       timeout: 610
       output_encoding: utf-8
       env:
@@ -66,7 +76,8 @@ steps:
         GRADUATE_FEATURE: '{{ inputs.feature }}'
     - id: record
       type: shell
-      run: python3 -c "import os,runpy,sys; sys.argv=['graduate.py','record']; runpy.run_path(os.path.join(os.environ['SPECKIT_WORKFLOW_DIR'], 'graduate.py'), run_name='__main__')"
+      run: >-
+        {{ inputs.python }} -c "import os,runpy,sys; sys.argv=['graduate.py','record']; runpy.run_path(os.path.join(os.environ['SPECKIT_WORKFLOW_DIR'], 'graduate.py'), run_name='__main__')"
       timeout: 60
       output_format: json
       output_encoding: utf-8
@@ -75,7 +86,8 @@ steps:
         GRADUATE_HOLDER: '{{ steps.begin.output.data.holder }}'
 - id: end
   type: shell
-  run: python3 -c "import os,runpy,sys; sys.argv=['graduate.py','end']; runpy.run_path(os.path.join(os.environ['SPECKIT_WORKFLOW_DIR'], 'graduate.py'), run_name='__main__')"
+  run: >-
+    {{ inputs.python }} -c "import os,runpy,sys; sys.argv=['graduate.py','end']; runpy.run_path(os.path.join(os.environ['SPECKIT_WORKFLOW_DIR'], 'graduate.py'), run_name='__main__')"
   timeout: 60
   output_format: json
   output_encoding: utf-8

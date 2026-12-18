@@ -207,8 +207,9 @@ class GraduateWorkflowStructureTests(unittest.TestCase):
 
     def test_workflow_has_no_gates_and_no_answer_inputs(self):
         self.assertFalse([s for s in walk_steps(self.workflow["steps"]) if s.get("type") == "gate"])
-        self.assertEqual(set(self.workflow["inputs"]), {"feature", "regenerate", "holder"})
+        self.assertEqual(set(self.workflow["inputs"]), {"feature", "regenerate", "holder", "python"})
         self.assertTrue(self.workflow["inputs"]["feature"]["required"])
+        self.assertEqual(self.workflow["workflow"]["version"], "0.4.0")
 
     def test_controller_loop_shape(self):
         self.assertEqual([s["id"] for s in self.workflow["steps"]], ["begin", "drive", "end"])
@@ -256,6 +257,12 @@ class GraduateSkillInstructionTests(unittest.TestCase):
             "workflows/graduate.py",
             "Never use a copy under `.specify/`",
             "copilot --version",
+            "`<controller>` means the selected interpreter's command",
+            "followed by `\"<absolute path of workflows/graduate.py>\"`",
+            "specify workflow run \"<absolute workflow path>\" --input '<python argument>' "
+            "--input feature=<feature dir> --input holder=<token> --json",
+            "state the interpreter as `Python: <python value> (<source>)`",
+            "complete only checks 1, 2 and 4",
             "confirm that Graduate may regenerate them",
             "--input regenerate=confirmed",
             "--input holder=<token>",
@@ -293,6 +300,142 @@ class GraduateSkillInstructionTests(unittest.TestCase):
             self.assertIn(phrase, self.skill)
 
 
+PYTHON_VALUES = ["python3", "python", "py -3", ".venv\\Scripts\\python.exe", ".venv/bin/python",
+                 '"%SPECKIT_PYTHON_EXECUTABLE%"', '"%SPECKIT_PYTHON%"',
+                 '"$SPECKIT_PYTHON_EXECUTABLE"', '"$SPECKIT_PYTHON"']
+PYTHON_PREFIX = "{{ inputs.python }} "
+
+
+class WorkflowPythonInputTests(unittest.TestCase):
+    """Both helper workflows take the interpreter as a fixed-value input that starts every run line."""
+
+    def workflows(self):
+        for name in ("prepare.yml", "graduate.yml"):
+            yield name, yaml.safe_load((EXTENSION / "workflows" / name).read_text(encoding="utf-8"))
+
+    def test_python_input_has_exactly_the_allowed_values(self):
+        for name, workflow in self.workflows():
+            with self.subTest(name):
+                python = workflow["inputs"]["python"]
+                self.assertEqual(python["type"], "string")
+                self.assertEqual(python["default"], "python3")
+                self.assertEqual(python["enum"], PYTHON_VALUES)
+                self.assertNotIn("required", python)
+
+    def test_every_run_line_starts_with_the_only_placeholder(self):
+        for name, workflow in self.workflows():
+            shell_steps = [s for s in walk_steps(workflow["steps"]) if s.get("type") == "shell"]
+            self.assertTrue(shell_steps, name)
+            for step in shell_steps:
+                with self.subTest(name, step=step["id"]):
+                    self.assertNotIn("strict", step)
+                    self.assertTrue(step["run"].startswith(PYTHON_PREFIX), step["run"])
+                    self.assertNotIn("{{", step["run"][len(PYTHON_PREFIX):])
+                    for value in step.get("env", {}).values():
+                        self.assertNotIn("inputs.python", value)
+
+
+class InterpreterInstructionTests(unittest.TestCase):
+    """Prepare and Graduate select a working Python 3 in preflight (spec 016); static prompt checks."""
+
+    def commands(self):
+        for name in ("prepare.md", "graduate.md"):
+            text = (EXTENSION / "commands" / name).read_text(encoding="utf-8")
+            yield name, " ".join(text.split())
+
+    def assert_phrases(self, phrases):
+        for name, text in self.commands():
+            for phrase in phrases:
+                with self.subTest(name, phrase=phrase):
+                    self.assertIn(phrase, text)
+
+    def test_candidates_are_tried_in_order_with_a_real_version_check(self):
+        self.assert_phrases((
+            "`SPECKIT_PYTHON_EXECUTABLE` when it is set and not empty, otherwise `SPECKIT_PYTHON`",
+            "`.venv\\Scripts\\python.exe` on Windows, `.venv/bin/python` elsewhere",
+            "`python3`", "`python`", "`py -3`, on Windows only",
+            "`<candidate> --version` exits 0 and its output starts with `Python 3.`",
+            "Being on `PATH` is not enough",
+            "`override (SPECKIT_PYTHON_EXECUTABLE)`", "`override (SPECKIT_PYTHON)`", "`project .venv`",
+            "`PATH`",
+            "`Python: <python value> (<source>)`",
+        ))
+        for name, text in self.commands():
+            order = [text.index(c) for c in ("`SPECKIT_PYTHON_EXECUTABLE` when", "`.venv\\Scripts",
+                                              "3. `python3`", "4. `python`", "5. `py -3`")]
+            self.assertEqual(order, sorted(order), name)
+
+    def test_python_input_is_passed_as_one_unexpanded_argument(self):
+        self.assert_phrases((
+            "--input '<python argument>'",
+            "`<python argument>` is `python=<python value>`",
+            "in single quotes",
+            "double every `%`",
+            "`python=\"%%SPECKIT_PYTHON_EXECUTABLE%%\"`",
+        ))
+
+    def test_stop_when_no_candidate_works(self):
+        self.assert_phrases((
+            "If no candidate works, stop before running anything or changing any file",
+            "every candidate tried with its outcome: `not set`",
+            "`not found`", "`failed`", "`not Python 3`",
+            "set `SPECKIT_PYTHON_EXECUTABLE` to the path of a working Python 3",
+            "App execution aliases (Settings > Apps > Advanced app settings > App execution aliases)",
+            "`uv python install`",
+            "`uv venv .venv`",
+            "https://github.com/markusheiliger/speckit-factory/blob/main/docs/README.md#python",
+            "Never create a virtual environment or install Python",
+            "An override that is set but does not work is reported as `failed` and the next candidate is tried",
+        ))
+
+    def test_timestamp_and_status_keep_spec_kits_interpreter(self):
+        for name in ("timestamp.md", "status.md"):
+            with self.subTest(name):
+                text = (EXTENSION / "commands" / name).read_text(encoding="utf-8")
+                front = yaml.safe_load(text.split("---", 2)[1])
+                self.assertIn("py", front["scripts"])
+                self.assertIn("{SCRIPT}", text.split("---", 2)[2])
+        status = " ".join((EXTENSION / "commands" / "status.md").read_text(encoding="utf-8").split())
+        self.assertIn("Run the Python resolver with the same interpreter that starts the helper command", status)
+        self.assertEqual(status.count("{SCRIPT}"), 1)
+
+    def test_no_hard_coded_python3_invocation(self):
+        pattern = re.compile(r'\bpython3\s+(-|")')
+        self.assertTrue(pattern.search('run python3 -c "print(1)"'))
+        self.assertTrue(pattern.search('python3 "/x/graduate.py"'))
+        self.assertFalse(pattern.search("`python3`, `python`"))
+        for path in sorted((EXTENSION / "commands").glob("*.md")):
+            with self.subTest(path.name):
+                self.assertIsNone(pattern.search(path.read_text(encoding="utf-8")))
+        for path in sorted((EXTENSION / "workflows").glob("*.yml")):
+            workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+            for step in walk_steps(workflow.get("steps")):
+                if "run" in step:
+                    with self.subTest(path.name, step=step["id"]):
+                        self.assertFalse(step["run"].lstrip().startswith("python3"))
+
+
+class PythonRequirementTests(unittest.TestCase):
+    """Manifest and help state the real Python requirement (spec 016, US4)."""
+
+    def test_manifest_requires_any_python_3(self):
+        tools = manifest()["requires"]["tools"]
+        self.assertIn({"name": "Python 3", "version": ">=3.7", "required": True}, tools)
+        self.assertNotIn("python3", [tool["name"] for tool in tools])
+
+    def test_help_has_one_python_section_linked_from_the_command_pages(self):
+        readme = (ROOT / "docs" / "README.md").read_text(encoding="utf-8")
+        section = readme.split("### Python", 1)[1].split("\n## ", 1)[0]
+        for phrase in ("SPECKIT_PYTHON_EXECUTABLE", "py -3", "App execution aliases", "3.7"):
+            self.assertIn(phrase, section)
+        for page in ("prepare.md", "graduate.md", "timestamp.md"):
+            with self.subTest(page):
+                self.assertIn("../README.md#python", (ROOT / "docs" / "commands" / page).read_text(encoding="utf-8"))
+        for path in (ROOT / "docs").rglob("*.md"):
+            with self.subTest(path.name):
+                self.assertNotIn("Python 3 as `python3`", path.read_text(encoding="utf-8"))
+
+
 class PrepareManifestTests(unittest.TestCase):
     def setUp(self):
         self.workflow = yaml.safe_load((EXTENSION / "workflows" / "prepare.yml").read_text(encoding="utf-8"))
@@ -310,8 +453,8 @@ class PrepareManifestTests(unittest.TestCase):
     def test_workflow_is_shell_only_and_validates_the_report_through_env(self):
         self.assertEqual(self.workflow["workflow"]["id"], "speckit-factory-prepare")
         self.assertNotIn("integration", self.workflow["workflow"])
-        self.assertEqual(self.workflow["workflow"]["version"], "0.2.0")
-        self.assertEqual(list(self.workflow["inputs"]), ["force"])
+        self.assertEqual(self.workflow["workflow"]["version"], "0.3.0")
+        self.assertEqual(list(self.workflow["inputs"]), ["force", "python"])
         force = self.workflow["inputs"]["force"]
         self.assertEqual((force["type"], force["enum"], force["default"]), ("string", ["true", "false"], "false"))
         self.assertEqual(list(self.steps), ["apply", "validate"])
@@ -320,7 +463,6 @@ class PrepareManifestTests(unittest.TestCase):
             self.assertEqual(step["output_format"], "json")
             self.assertIn("os.environ['SPECKIT_WORKFLOW_DIR'], 'prepare.py'", step["run"])
             self.assertIn(f"sys.argv=['prepare.py','{mode}']", step["run"])
-            self.assertNotIn("{{", step["run"])
         self.assertEqual(self.steps["apply"]["env"], {"PREPARE_FORCE": "{{ inputs.force }}"})
         self.assertEqual(self.steps["validate"]["env"], {"PREPARE_REPORT": "{{ steps.apply.output.stdout }}",
                                                          "PREPARE_FORCE": "{{ inputs.force }}"})
@@ -349,22 +491,22 @@ class PrepareInstructionTests(unittest.TestCase):
             "`workflows/prepare.yml` inside this skill's own folder",
             "Never use a copy under `.specify/`",
             "require `specify` on PATH",
-            "`python3 --version`",
             "Copilot CLI is not required",
             "`git rev-parse --show-toplevel`",
             "contain the `.specify/` directory of an initialized Spec Kit project",
             "If `SPECIFY_INIT_DIR` is set to any other directory, stop",
             "Stop before running anything if any check fails",
             "run exactly once with empty, non-interactive standard input",
-            'specify workflow run "<absolute workflow path>" --json',
-            'specify workflow run "<absolute workflow path>" --input force=true --json',
-            "Never pass any input other than `force=true`",
+            "specify workflow run \"<absolute workflow path>\" --input '<python argument>' --json",
+            "specify workflow run \"<absolute workflow path>\" --input '<python argument>' --input force=true --json",
+            "Pass no input other than `<python argument>` and `force=true`",
             "do not retry automatically",
             "`.specify/workflows/runs/<run_id>/state.json`",
             "`step_results.apply.status` and `step_results.validate.status` are both `completed`",
             "`step_results.apply.output.data.files`",
             "Never reconstruct it by looking at files",
-            "state whether force mode was used (from `step_results.apply.output.data.force`)",
+            "first state the interpreter as `Python: <python value> (<source>)`, then whether force mode "
+            "was used (from `step_results.apply.output.data.force`)",
             "`overwritten` (force mode only)",
             "Prepare kept no copy",
             "`git diff`",

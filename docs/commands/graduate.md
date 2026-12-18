@@ -24,7 +24,8 @@ runs nothing.
 - The Copilot integration installed with skills
   (`specify integration install copilot --integration-options="--skills"`). Other integrations
   and the Copilot commands layout are not supported; Graduate stops before running anything.
-- Copilot CLI (`copilot`, or native `copilot.exe` on Windows) and Python 3 as `python3`.
+- Copilot CLI (`copilot`, or native `copilot.exe` on Windows) and a working Python 3; see
+  [Python](../README.md#python).
 - A selected feature whose `spec.md` exists.
 
 ## Consent
@@ -52,7 +53,7 @@ approved automatically. Graduate therefore needs your consent before it runs any
 ```mermaid
 %%{init: {"flowchart": {"curve": "linear"}}}%%
 flowchart TD
-    start(["/speckit-factory-graduate"]) --> preflight["Preflight: integration, files, CLIs, selected feature"]
+    start(["/speckit-factory-graduate"]) --> preflight["Preflight: integration, files, CLIs,<br/>Python 3 selection, selected feature"]
     preflight -->|fails| stopped(["Stopped: nothing run"])
     preflight --> consent{"Consent recorded for<br/>this user and clone?"}
     consent -->|no| ask["Explain automatic tool approval<br/>and ask once"]
@@ -115,7 +116,9 @@ flowchart TD
   in `plan.md` at Plan, and in `tasks.md` only at Tasks. MEDIUM and LOW findings are reported but
   do not block.
 - The workflow runs from the generated skill folder with `specify workflow run <path>`; it is never
-  installed in `.specify/workflows/` and never pauses. Its phase launcher, `workflows/phase.py`,
+  installed in `.specify/workflows/` and never pauses. Graduate passes it the selected Python
+  interpreter as the input `python` and runs its controller with the same interpreter; the report
+  names it, for example `Python: python (PATH)`. Its phase launcher, `workflows/phase.py`,
   runs each native skill with Copilot CLI JSONL output and reads only the final assistant response
   as the phase outcome, because Spec Kit v1.4.8
   [disables structured output for captured command steps](https://github.com/github/spec-kit/blob/v1.4.8/src/specify_cli/workflows/step/command/__init__.py#L356-L361).

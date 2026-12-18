@@ -26,12 +26,14 @@ the usage. Prepare asks no questions; the `force` argument is your confirmation.
 
 Running the bundled workflow directly with `specify workflow run` behaves the same: its optional
 input `force` accepts exactly `true` or `false` and defaults to `false`. Spec Kit rejects any other
-value before the run starts.
+value before the run starts. Its optional input `python` names the interpreter for its steps; it
+accepts only the candidate values Prepare selects from (see [Python](../README.md#python)) and
+defaults to `python3`.
 
 ## Prerequisites
 
-- Spec Kit 1.4.8 or later with `specify` on `PATH`, Python 3 as `python3`, and Git. Copilot CLI is
-  not needed.
+- Spec Kit 1.4.8 or later with `specify` on `PATH`, a working Python 3 (see
+  [Python](../README.md#python)), and Git. Copilot CLI is not needed.
 - Run it from the repository root of an initialized Spec Kit project.
 - A skills layout that copies command resources into the generated skill, such as Copilot with
   `--skills`. Markdown, TOML and other non-skill layouts get no resource copies, so Prepare cannot
@@ -44,17 +46,18 @@ value before the run starts.
 flowchart TD
     start(["/speckit-factory-prepare [force]"]) --> args{"Argument"}
     args -->|other text| usage(["Stopped: usage shown, nothing run"])
-    args -->|none or force| preflight["Preflight: skill resources, specify, python3, repository root"]
+    args -->|none or force| preflight["Preflight: skill resources, specify, Python 3 selection, repository root"]
     preflight -->|check fails| stopped(["Stopped: nothing run"])
     preflight --> apply["apply: decide and write each workflow file<br/>force adds --input force=true"]
     apply -->|error| failed(["Failed: run ID and error"])
     apply --> validate["validate: check the JSON report"]
     validate -->|invalid report| failed
-    validate -->|valid report| done(["Completed: force mode and one result per file"])
+    validate -->|valid report| done(["Completed: interpreter, force mode and one result per file"])
 ```
 
 The bundled workflow `workflows/prepare.yml` runs once from the generated skill folder with
-`specify workflow run <path> --json`, adding `--input force=true` in force mode. It has two shell
+`specify workflow run <path> --input python=<selected interpreter> --json`, adding
+`--input force=true` in force mode. It has two shell
 steps and no agent steps: `apply` runs the bundled `prepare.py`, which makes every decision and
 file change and prints one JSON report, and `validate` checks that report, including that it
 states the same force mode as the run and lists `overwritten` only in force mode. Prepare reads
@@ -94,8 +97,9 @@ A file that changes between this decision and the write is kept and reported `sk
 
 ## Results
 
-Prepare reports whether force mode was used, then each file once, sorted by path, with an action
-and a reason:
+Prepare reports the Python interpreter it used and where it came from (for example
+`Python: python (PATH)`), whether force mode was used, then each file once, sorted by path, with an
+action and a reason:
 
 | Action | Meaning | What to do |
 |---|---|---|

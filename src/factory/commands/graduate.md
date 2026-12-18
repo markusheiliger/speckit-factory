@@ -42,18 +42,72 @@ it. Never fall back to another workflow location.
    `.specify/`. Its siblings `workflows/graduate.py` and `workflows/phase.py` must also exist. If a
    file is missing, report that the extension must be reinstalled or the skill regenerated using the
    documented Factory install checks.
-3. **CLIs**: require `specify` on PATH, Copilot CLI (`copilot --version`) because phases run
-   through it, and `python3 --version` for the bundled controller and launcher.
-4. **Feature**: run `.specify/scripts/powershell/check-prerequisites.ps1 -Json -PathsOnly` (or
+3. **CLIs**: require `specify` on PATH and Copilot CLI (`copilot --version`), because phases run
+   through it.
+4. **Python 3**: select the interpreter for the bundled controller and the workflow steps as
+   described below.
+5. **Feature**: run `.specify/scripts/powershell/check-prerequisites.ps1 -Json -PathsOnly` (or
    `.specify/scripts/bash/check-prerequisites.sh --json --paths-only`) from the repository root. Use
    its `FEATURE_DIR`, made relative to the repository root, and require `FEATURE_DIR/spec.md` to
    exist. If no feature is selected, ask the user to select one with Spec Kit's normal mechanism.
 
-In the steps below, `<controller>` means `python3 "<absolute path of workflows/graduate.py>"`, run
-from the repository root. Every controller call prints one JSON object; on exit code 1 it is
-`{"error": "...", "kind": "..."}`. Read results only from that JSON, never from prose.
+### Python 3 interpreter
 
-**Revoke consent**: if the input is `revoke-consent`, complete only checks 1 and 2, run
+From the repository root, try these candidates in order and use the first that works:
+
+1. Override: `SPECKIT_PYTHON_EXECUTABLE` when it is set and not empty, otherwise `SPECKIT_PYTHON`
+   when it is set and not empty. Only one of the two is tried; check the path it names, quoted for
+   your shell (in PowerShell, call it with `&`).
+2. Project virtual environment: `.venv\Scripts\python.exe` on Windows, `.venv/bin/python` elsewhere.
+3. `python3`.
+4. `python`.
+5. `py -3`, on Windows only.
+
+A candidate works only when `<candidate> --version` exits 0 and its output starts with `Python 3.`
+(on stdout or stderr). Being on `PATH` is not enough: on Windows, `python3` is often the Microsoft
+Store shortcut, which fails this check. An override that is set but does not work is reported as
+`failed` and the next candidate is tried.
+
+The selected candidate determines the `python` value and its source:
+
+| Candidate | `python` value | Source |
+|---|---|---|
+| `SPECKIT_PYTHON_EXECUTABLE` | Windows: `"%SPECKIT_PYTHON_EXECUTABLE%"`; elsewhere: `"$SPECKIT_PYTHON_EXECUTABLE"` | `override (SPECKIT_PYTHON_EXECUTABLE)` |
+| `SPECKIT_PYTHON` | Windows: `"%SPECKIT_PYTHON%"`; elsewhere: `"$SPECKIT_PYTHON"` | `override (SPECKIT_PYTHON)` |
+| Project virtual environment | the path as listed above | `project .venv` |
+| `python3`, `python`, `py -3` | the name as listed above | `PATH` |
+
+The workflow input `<python argument>` is `python=<python value>`. Pass it as one argument in single
+quotes so your shell does not expand it. On Windows, double every `%` in it, for example
+`python="%%SPECKIT_PYTHON_EXECUTABLE%%"`: Spec Kit's command line expands `%VAR%` in arguments on
+Windows and passes the workflow the single-`%` value. The workflow refuses any other value before a
+run starts.
+
+Never create a virtual environment or install Python.
+
+If no candidate works, stop before running anything or changing any file. List every candidate
+tried with its outcome: `not set` (override variable unset or empty), `not found`, `failed`
+(non-zero exit, for example the Microsoft Store shortcut) or `not Python 3`. Then name the remedies,
+and tell the user to run Graduate again afterwards:
+
+- set `SPECKIT_PYTHON_EXECUTABLE` to the path of a working Python 3;
+- on Windows, turn off the `python3.exe` and `python.exe` App execution aliases (Settings > Apps >
+  Advanced app settings > App execution aliases);
+- install Python, for example with `uv python install`;
+- create a project virtual environment with `uv venv .venv` or `<python> -m venv .venv`.
+
+Link to the Factory help:
+https://github.com/markusheiliger/speckit-factory/blob/main/docs/README.md#python
+
+### Controller
+
+In the steps below, `<controller>` means the selected interpreter's command (for an override, the
+path the variable names, quoted for your shell) followed by
+`"<absolute path of workflows/graduate.py>"`, run from the repository root. It is the same
+interpreter the workflow steps use. Every controller call prints one JSON object; on exit code 1 it
+is `{"error": "...", "kind": "..."}`. Read results only from that JSON, never from prose.
+
+**Revoke consent**: if the input is `revoke-consent`, complete only checks 1, 2 and 4, run
 `<controller> consent revoke`, and report whether a record was removed (`removed`). Run no phase
 and stop.
 
@@ -91,11 +145,12 @@ Create a new random holder token (for example 32 hexadecimal characters) for thi
 repository root, run with empty, non-interactive standard input:
 
 ```text
-specify workflow run "<absolute workflow path>" --input feature=<feature dir> --input holder=<token> --json
+specify workflow run "<absolute workflow path>" --input '<python argument>' --input feature=<feature dir> --input holder=<token> --json
 ```
 
 Add `--input regenerate=confirmed` when step 3 required it. Each argument value is passed as one
-argument, quoted for the shell you use, never interpolated into shell code.
+argument, quoted for the shell you use, never interpolated into shell code. Pass the same
+`<python argument>` on every run.
 
 If the run's `status` is not `completed`, run `<controller> end --feature <feature dir> --holder <token>`
 to release the lease (it is harmless when the run already released it). Then, in every case, run
@@ -131,6 +186,9 @@ questions stay pending; tell the user to invoke Graduate again with their answer
 After recording valid answers, run the workflow again (step 4).
 
 ## 6. Report readiness
+
+With every result you report (here and in step 7), state the interpreter as
+`Python: <python value> (<source>)`.
 
 `result` is the readiness:
 

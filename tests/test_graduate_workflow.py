@@ -24,7 +24,9 @@ from pathlib import Path
 
 import yaml
 
+import python_candidates
 from graduate_harness import FEATURE, GraduateRun, require_speckit
+from python_candidates import make_venv
 
 CLARIFY_DONE = {"phase": "clarify", "outcome": "complete"}
 PLAN_DONE = {"phase": "plan", "outcome": "complete"}
@@ -393,6 +395,49 @@ class ConsentTests(WorkflowTestCase):
         run.start()
         self.assertEqual(self.step_output(run)[0]["kind"], "consent_missing")
         self.assertEqual(run.keys(), [])
+
+
+class InterpreterTests(WorkflowTestCase):
+    """The shipped run lines run with each kind of interpreter the command can select (spec 016)."""
+
+    def assert_ready(self, status):
+        self.assertEqual((status["state"], status["result"]), ("done", "ready"))
+
+    def test_override_interpreter_in_a_folder_with_a_space(self):
+        folder = tempfile.TemporaryDirectory(prefix="graduate py env ")
+        self.addCleanup(folder.cleanup)
+        interpreter = make_venv(Path(folder.name) / "venv")
+        for variable in python_candidates.OVERRIDES:
+            with self.subTest(variable=variable):
+                run = self.project(FIRST_PASS)
+                extra = {variable: str(interpreter)}
+                candidate = python_candidates.select(run.project, run._env(extra))
+                self.assertEqual(candidate.source, f"override ({variable})")
+                self.assert_ready(run.graduate(python=candidate.value, env=extra))
+
+    def test_project_venv_interpreter(self):
+        run = self.project(FIRST_PASS)
+        make_venv(run.project / ".venv")
+        candidate = python_candidates.select(run.project, run._env())
+        self.assertEqual((candidate.value, candidate.source), (python_candidates.VENV, "project .venv"))
+        self.assert_ready(run.graduate(python=candidate.value))
+
+    def test_shipped_default_without_python_input(self):
+        if not python_candidates.works("python3"):
+            self.skipTest("python3 does not run Python 3 here")
+        self.assert_ready(self.project(FIRST_PASS).graduate(python=None))
+
+    def test_refused_python_values_start_no_run(self):
+        for value in ("cmd /c echo", "python; echo"):
+            with self.subTest(value=value):
+                run = self.project(FIRST_PASS)
+                before = run.status()
+                with self.assertRaises(AssertionError) as caught:
+                    run.start(python=value)
+                self.assertIn("not in allowed values", str(caught.exception))
+                self.assertFalse((run.project / ".specify" / "workflows" / "runs").exists())
+                self.assertEqual(run.status(), before)
+                self.assertEqual(run.keys(), [])
 
 
 class InstallationTests(unittest.TestCase):

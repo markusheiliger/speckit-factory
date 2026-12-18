@@ -42,11 +42,59 @@ back to another workflow location.
    sibling helper `workflows/prepare.py` and at least one file under `github/workflows/` in the same
    skill folder must also exist. If any is missing, report that the extension must be reinstalled or
    the skill regenerated using the documented Factory install checks.
-2. **CLIs**: require `specify` on PATH (`specify version`) and `python3 --version`. Copilot CLI is not
-   required.
+2. **CLIs**: require `specify` on PATH (`specify version`). Copilot CLI is not required.
 3. **Project root**: run `git rev-parse --show-toplevel`. The current working directory must be that
    repository root, and it must contain the `.specify/` directory of an initialized Spec Kit project.
    If `SPECIFY_INIT_DIR` is set to any other directory, stop: it would redirect the run and its state.
+4. **Python 3**: select the interpreter for the workflow steps as described below.
+
+### Python 3 interpreter
+
+From the repository root, try these candidates in order and use the first that works:
+
+1. Override: `SPECKIT_PYTHON_EXECUTABLE` when it is set and not empty, otherwise `SPECKIT_PYTHON`
+   when it is set and not empty. Only one of the two is tried; check the path it names, quoted for
+   your shell (in PowerShell, call it with `&`).
+2. Project virtual environment: `.venv\Scripts\python.exe` on Windows, `.venv/bin/python` elsewhere.
+3. `python3`.
+4. `python`.
+5. `py -3`, on Windows only.
+
+A candidate works only when `<candidate> --version` exits 0 and its output starts with `Python 3.`
+(on stdout or stderr). Being on `PATH` is not enough: on Windows, `python3` is often the Microsoft
+Store shortcut, which fails this check. An override that is set but does not work is reported as
+`failed` and the next candidate is tried.
+
+The selected candidate determines the `python` value and its source:
+
+| Candidate | `python` value | Source |
+|---|---|---|
+| `SPECKIT_PYTHON_EXECUTABLE` | Windows: `"%SPECKIT_PYTHON_EXECUTABLE%"`; elsewhere: `"$SPECKIT_PYTHON_EXECUTABLE"` | `override (SPECKIT_PYTHON_EXECUTABLE)` |
+| `SPECKIT_PYTHON` | Windows: `"%SPECKIT_PYTHON%"`; elsewhere: `"$SPECKIT_PYTHON"` | `override (SPECKIT_PYTHON)` |
+| Project virtual environment | the path as listed above | `project .venv` |
+| `python3`, `python`, `py -3` | the name as listed above | `PATH` |
+
+The workflow input `<python argument>` is `python=<python value>`. Pass it as one argument in single
+quotes so your shell does not expand it. On Windows, double every `%` in it, for example
+`python="%%SPECKIT_PYTHON_EXECUTABLE%%"`: Spec Kit's command line expands `%VAR%` in arguments on
+Windows and passes the workflow the single-`%` value. The workflow refuses any other value before a
+run starts.
+
+Never create a virtual environment or install Python.
+
+If no candidate works, stop before running anything or changing any file.
+List every candidate tried with its outcome: `not set` (override variable unset or empty),
+`not found`, `failed` (non-zero exit, for example the Microsoft Store shortcut) or `not Python 3`.
+Then name the remedies, and tell the user to run Prepare again afterwards:
+
+- set `SPECKIT_PYTHON_EXECUTABLE` to the path of a working Python 3;
+- on Windows, turn off the `python3.exe` and `python.exe` App execution aliases (Settings > Apps >
+  Advanced app settings > App execution aliases);
+- install Python, for example with `uv python install`;
+- create a project virtual environment with `uv venv .venv` or `<python> -m venv .venv`.
+
+Link to the Factory help:
+https://github.com/markusheiliger/speckit-factory/blob/main/docs/README.md#python
 
 ## 2. Run
 
@@ -54,17 +102,17 @@ From the repository root, run exactly once with empty, non-interactive standard 
 force mode:
 
 ```text
-specify workflow run "<absolute workflow path>" --json
+specify workflow run "<absolute workflow path>" --input '<python argument>' --json
 ```
 
 In force mode:
 
 ```text
-specify workflow run "<absolute workflow path>" --input force=true --json
+specify workflow run "<absolute workflow path>" --input '<python argument>' --input force=true --json
 ```
 
-Never pass any input other than `force=true`, and do not retry automatically. The result is one JSON
-object with `run_id` and `status`.
+Pass no input other than `<python argument>` and `force=true`, and do not retry automatically. The
+result is one JSON object with `run_id` and `status`.
 
 ## 3. Read the outcome
 
@@ -81,7 +129,8 @@ object with `run_id` and `status`.
 
 ## 4. Report
 
-On success, first state whether force mode was used (from `step_results.apply.output.data.force`).
+On success, first state the interpreter as `Python: <python value> (<source>)`, then whether force
+mode was used (from `step_results.apply.output.data.force`).
 Then show one table row per entry in the given order with its path, action and reason, and summarize
 the counts per action. Explain what needs the user's attention:
 

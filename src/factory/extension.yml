@@ -17,7 +17,12 @@ requires:
     # Copilot is required by Graduate only; Prepare's shell workflow runs without it.
     - name: "copilot"
       required: true
-    - name: "python3"
+    # Any working Python 3 interpreter is accepted, not only one named python3: the override
+    # SPECKIT_PYTHON_EXECUTABLE, the project .venv, python3, python, or py -3 on Windows.
+    # Spec Kit 1.4.8 does not check this list; `specify extension info` shows it only for a
+    # catalog entry (from the catalog data), not for a local or --dev install.
+    - name: "Python 3"
+      version: ">=3.7"
       required: true
   commands:
     - "speckit.clarify"

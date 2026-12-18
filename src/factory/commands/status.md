@@ -29,7 +29,9 @@ usage and stop without running the helper.
 - Without IDs, use the installed native paths-only prerequisite resolver for this
   project: `.specify/scripts/powershell/check-prerequisites.ps1 -Json -PathsOnly`,
   `.specify/scripts/bash/check-prerequisites.sh --json --paths-only`, or
-  `.specify/scripts/python/check_prerequisites.py --json --paths-only` as installed.
+  `.specify/scripts/python/check_prerequisites.py --json --paths-only` as installed. Run the
+  Python resolver with the same interpreter that starts the helper command under "Run" above (the
+  text before the helper path), not with a fixed interpreter name.
   If it does not yield an absolute `FEATURE_DIR`, explain how to select a feature
   or pass an exact project-relative ID and stop. Otherwise pass
   `{"feature_dir":"<FEATURE_DIR>"}` to `evaluate`. Do not guess or persist a selection.

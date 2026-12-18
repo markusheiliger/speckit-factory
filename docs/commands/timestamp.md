@@ -20,9 +20,7 @@ It takes no parameters.
 ## Prerequisites
 
 - Spec Kit 1.4.8 or later, with `specify` on `PATH`.
-- A Python 3 interpreter available to the agent's shell. Spec Kit fixes the interpreter when the
-  extension is installed: the project's `.venv`, then `python3` or `python` on `PATH`, otherwise
-  the interpreter running Spec Kit.
+- A working Python 3; see [Python](../README.md#python).
 
 ## When it acts
 

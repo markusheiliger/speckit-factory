@@ -19,6 +19,9 @@ from pathlib import Path
 
 import yaml
 
+import python_candidates
+
+AUTO = object()
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / "src" / "factory" / "workflows"
 WORKFLOW = WORKFLOWS / "graduate.yml"
@@ -40,22 +43,11 @@ def walk_steps(steps):
             yield from walk_steps(step.get(key))
 
 
-def interpreter(shell: str) -> str:
-    return '"%GRADUATE_TEST_PYTHON%"' if shell == "cmd" else '"$GRADUATE_TEST_PYTHON"'
-
-
-def derive_workflow(shell: str, max_iterations: int | None = None) -> dict:
-    """The shipped workflow with the phase step replaced and python3 bound to the test interpreter."""
+def derive_workflow(max_iterations: int | None = None) -> dict:
+    """The shipped workflow with only the phase step's command replaced by the test double."""
     workflow = copy.deepcopy(load_workflow())
-    python = interpreter(shell)
-    for step in walk_steps(workflow["steps"]):
-        if step.get("type") != "shell":
-            continue
-        if step["id"] == "phase":
-            step["run"] = f"{python} graduate_dispatch.py"
-        else:
-            assert step["run"].startswith("python3 "), step["id"]
-            step["run"] = python + step["run"][len("python3"):]
+    phase = next(s for s in walk_steps(workflow["steps"]) if s.get("id") == "phase")
+    phase["run"] = "{{ inputs.python }} graduate_dispatch.py"
     if max_iterations:
         next(s for s in workflow["steps"] if s["id"] == "drive")["max_iterations"] = max_iterations
     return workflow
@@ -93,9 +85,8 @@ class GraduateRun:
     """One temporary consumer project, graduated by repeated workflow runs like the command does."""
 
     def __init__(self, executable: str, fixtures: dict[str, list], *, consent: bool = True,
-                 shell: str | None = None, max_iterations: int | None = None, artifacts=()):
+                 max_iterations: int | None = None, artifacts=()):
         self.executable = executable
-        self.shell = shell or ("cmd" if os.name == "nt" else "sh")
         self._tmp = tempfile.TemporaryDirectory()
         self.project = Path(self._tmp.name)
         (self.project / ".specify").mkdir()
@@ -113,7 +104,7 @@ class GraduateRun:
         shutil.copy(DISPATCHER, self.project / "graduate_dispatch.py")
         self.workflow = bundle / "graduate.yml"
         self.workflow.write_text(
-            yaml.safe_dump(derive_workflow(self.shell, max_iterations), sort_keys=False, width=10000),
+            yaml.safe_dump(derive_workflow(max_iterations), sort_keys=False, width=10000),
             encoding="utf-8")
         self.result: dict = {}
         self.runs: list[dict] = []
@@ -130,8 +121,8 @@ class GraduateRun:
             path.write_text(json.dumps(existing + list(items)), encoding="utf-8")
 
     def _env(self, extra: dict | None = None) -> dict:
-        return {**_utf8_env(), "GRADUATE_TEST_PYTHON": sys.executable,
-                "GRADUATE_FIXTURES": str(self.fixtures), **(extra or {})}
+        base = {k: v for k, v in _utf8_env().items() if k not in python_candidates.OVERRIDES}
+        return {**base, "GRADUATE_FIXTURES": str(self.fixtures), **(extra or {})}
 
     def controller(self, *args: str, check: bool = True, env: dict | None = None) -> dict:
         proc = subprocess.run([sys.executable, str(CONTROLLER), *args], input="", capture_output=True,
@@ -141,9 +132,21 @@ class GraduateRun:
             raise AssertionError(f"controller {args} failed: {result}")
         return result
 
-    def start(self, holder: str = "", env: dict | None = None, **inputs: str) -> dict:
-        """One `specify workflow run`, as the command starts it."""
+    def start(self, holder: str = "", env: dict | None = None, python: str | None | object = AUTO,
+              **inputs: str) -> dict:
+        """One `specify workflow run`, as the command starts it.
+
+        `python` is an allowed input value, AUTO for the candidate the command would select on this
+        machine, or None to pass no `python` input.
+        """
         args = ["workflow", "run", str(self.workflow), "--input", f"feature={FEATURE}"]
+        if python is AUTO:
+            candidate = python_candidates.select(self.project, self._env(env))
+            if candidate is None:
+                raise unittest.SkipTest("no candidate interpreter runs Python 3 on this machine")
+            python = candidate.value
+        if python is not None:
+            args += ["--input", python_candidates.cli_argument(python)]
         if holder:
             args += ["--input", f"holder={holder}"]
         for key, value in inputs.items():
@@ -168,15 +171,16 @@ class GraduateRun:
         payload = json.dumps({"answers": answers}, ensure_ascii=False)
         return self.controller("answer", "--feature", FEATURE, "--payload", payload, check=check)
 
-    def graduate(self, answers=None, limit: int = 40, **inputs: str) -> dict:
+    def graduate(self, answers=None, limit: int = 40, python=AUTO, env: dict | None = None,
+                 **inputs: str) -> dict:
         """Run and answer until the graduation stops, as the command does.
 
         `answers` maps a phase to a list of answer dicts used in order; without one, questions stay
-        pending and the loop stops.
+        pending and the loop stops. `python` and `env` apply to every run.
         """
         queues = {phase: list(items) for phase, items in (answers or {}).items()}
         for attempt in range(limit):
-            self.start(holder=f"run-{len(self.runs)}", **inputs)
+            self.start(holder=f"run-{len(self.runs)}", env=env, python=python, **inputs)
             inputs = {}
             status = self.status()
             if status["state"] != "waiting":

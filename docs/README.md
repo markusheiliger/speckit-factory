@@ -14,10 +14,49 @@ project.
 - An integration that generates skills. Graduate requires the Copilot integration installed with
   skills (`specify integration install copilot --integration-options="--skills"`); Prepare needs
   a skills layout such as that one. The examples in this help use Copilot skill names.
-- Python 3 as `python3`.
+- A working Python 3; see [Python](#python).
 - [Copilot CLI](https://github.com/github/copilot-cli) (`copilot`) for
   [Graduate](commands/graduate.md).
 - Git for [Prepare](commands/prepare.md).
+
+### Python
+
+Factory's helpers need Python 3.7 or later and use only the standard library. Any working
+interpreter will do; it does not have to be called `python3`.
+
+[Prepare](commands/prepare.md) and [Graduate](commands/graduate.md) choose the interpreter each
+time they run. They try these candidates in order and use the first whose `--version` really
+reports Python 3:
+
+1. The path in `SPECKIT_PYTHON_EXECUTABLE` (or, when that is unset or empty, `SPECKIT_PYTHON`),
+   Spec Kit's interpreter override.
+2. The project's virtual environment: `.venv\Scripts\python.exe` on Windows, `.venv/bin/python`
+   elsewhere.
+3. `python3`, then `python`, then `py -3` (Windows only) on `PATH`.
+
+Both report the result, for example `Python: python (PATH)`. If no candidate works, they stop
+before running anything and list each candidate with why it failed.
+
+[Timestamp](commands/timestamp.md) and [Status](commands/status.md) get their interpreter from
+Spec Kit when Factory is installed or upgraded: the project's `.venv`, then `python3`, then
+`python`, otherwise the Python that runs Spec Kit. The override does not apply to them. If you
+change your Python setup later, reinstall or upgrade Factory so these two pick it up.
+
+#### Troubleshooting: python3 resolves to the Microsoft Store shortcut
+
+On Windows, `python3` and `python` are often App execution aliases that open the Microsoft Store
+instead of running Python. Prepare or Graduate then lists `python3` (and possibly `python`) as
+`failed`. Any one of these fixes it:
+
+- Set `SPECKIT_PYTHON_EXECUTABLE` to the full path of a working `python.exe`.
+- Turn off the `python.exe` and `python3.exe` aliases under Settings > Apps > Advanced app
+  settings > App execution aliases, and make sure a real Python is on `PATH`.
+- Install Python, for example with `uv python install` or the python.org installer, which also
+  provides `py -3`.
+- Create a project virtual environment with `uv venv .venv` or `python -m venv .venv`.
+
+Then run the command again. Factory never installs Python or creates a virtual environment
+itself.
 
 ## Install, upgrade and remove
 

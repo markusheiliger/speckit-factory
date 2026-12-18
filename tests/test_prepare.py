@@ -12,9 +12,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import yaml
-
+import python_candidates
 from graduate_harness import require_speckit
+from python_candidates import make_venv
+
+AUTO = object()
 
 ROOT = Path(__file__).resolve().parents[1]
 EXTENSION = ROOT / "src" / "factory"
@@ -38,7 +40,7 @@ def wf(name: str) -> str:
 
 def env(**extra: str) -> dict:
     values = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1", **extra}
-    for key in ("PREPARE_TEST_FAULT", "PREPARE_FORCE"):
+    for key in ("PREPARE_TEST_FAULT", "PREPARE_FORCE", *python_candidates.OVERRIDES):
         if key not in extra:
             values.pop(key, None)
     return values
@@ -682,27 +684,29 @@ class ForceRecoveryTests(ProjectTestCase):
 
 
 class WorkflowRunTests(ProjectTestCase):
-    """Runs the shipped prepare.yml with the real Spec Kit CLI (skipped when unavailable).
+    """Runs the shipped prepare.yml unchanged with the real Spec Kit CLI (skipped when unavailable).
 
-    The copy in the test skill folder differs from the shipped file only in that python3 is the test
-    interpreter, so these tests do not depend on how python3 resolves on the machine.
+    The interpreter comes in through the workflow's `python` input: by default the first working
+    candidate on this machine, chosen as the command's preflight does (tests/python_candidates.py).
     """
 
-    def run_workflow(self, project: Project, *inputs: str) -> tuple[int, dict | str, dict | None]:
+    def run_workflow(self, project: Project, *inputs: str, python: str | None = AUTO,
+                     extra_env: dict | None = None) -> tuple[int, dict | str, dict | None]:
+        """Run once; `python` is an allowed input value, AUTO for the selected candidate, or None for none."""
         executable = require_speckit(self)
-        workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-        python = '"%PREPARE_TEST_PYTHON%"' if os.name == "nt" else '"$PREPARE_TEST_PYTHON"'
-        for step in workflow["steps"]:
-            self.assertTrue(step["run"].startswith("python3 "), step["id"])
-            step["run"] = python + step["run"][len("python3"):]
-        (project.skill / "workflows" / "prepare.yml").write_text(
-            yaml.safe_dump(workflow, sort_keys=False, width=10000), encoding="utf-8")
         args = [executable, "workflow", "run", str(project.skill / "workflows" / "prepare.yml")]
+        if python is AUTO:
+            candidate = python_candidates.select(project.root, env(**(extra_env or {})))
+            if candidate is None:
+                self.skipTest("no candidate interpreter runs Python 3 on this machine")
+            python = candidate.value
+        if python is not None:
+            args += ["--input", python_candidates.cli_argument(python)]
         for pair in inputs:
             args += ["--input", pair]
         proc = subprocess.run(args + ["--json"], cwd=project.root, stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, encoding="utf-8", errors="replace",
-                              env=env(PREPARE_TEST_PYTHON=sys.executable), timeout=600)
+                              env=env(**(extra_env or {})), timeout=600)
         try:
             result = json.loads(proc.stdout)
         except ValueError:
@@ -778,6 +782,51 @@ class WorkflowRunTests(ProjectTestCase):
         code, result, state = self.run_workflow(project)
         self.assertEqual(result["status"], "failed")
         self.assertEqual(state["step_results"]["validate"]["status"], "failed")
+
+    def assert_installed(self, project: Project, code: int, result, state) -> None:
+        self.assertEqual(code, 0, result)
+        self.assertEqual(state["status"], "completed")
+        self.assertEqual(project.dest("speckit-sync.yml").read_bytes(), BUNDLED.read_bytes())
+
+    def test_override_interpreter_in_a_folder_with_a_space(self):
+        project = self.project({"speckit-sync.yml": BUNDLED.read_bytes()})
+        interpreter = make_venv(project.root.parent / "py env" / "venv")
+        self.assertIn(" ", str(interpreter))
+        for variable in python_candidates.OVERRIDES:
+            with self.subTest(variable=variable):
+                shutil.rmtree(project.root / ".github", ignore_errors=True)
+                shutil.rmtree(project.state, ignore_errors=True)
+                extra = {variable: str(interpreter)}
+                candidate = python_candidates.select(project.root, env(**extra))
+                self.assertEqual(candidate.source, f"override ({variable})")
+                self.assert_installed(project, *self.run_workflow(project, python=candidate.value,
+                                                                  extra_env=extra))
+
+    def test_project_venv_interpreter(self):
+        project = self.project({"speckit-sync.yml": BUNDLED.read_bytes()})
+        make_venv(project.root / ".venv")
+        candidate = python_candidates.select(project.root, env())
+        self.assertEqual((candidate.value, candidate.source), (python_candidates.VENV, "project .venv"))
+        self.assert_installed(project, *self.run_workflow(project, python=candidate.value))
+
+    def test_shipped_default_without_python_input(self):
+        if not python_candidates.works("python3"):
+            self.skipTest("python3 does not run Python 3 here")
+        project = self.project({"speckit-sync.yml": BUNDLED.read_bytes()})
+        self.assert_installed(project, *self.run_workflow(project, python=None))
+
+    def test_refused_python_values_start_no_run(self):
+        for value in ("cmd /c echo", "python; echo"):
+            with self.subTest(value=value):
+                project = self.changed_managed_file()
+                before = project.snapshot()
+                code, output, state = self.run_workflow(project, f"python={value}", python=None)
+                self.assertNotEqual(code, 0)
+                self.assertIsNone(state)
+                self.assertIn("not in allowed values", output)
+                self.assertIn("py -3", output)
+                self.assertFalse((project.root / ".specify" / "workflows" / "runs").exists())
+                self.assertEqual(project.snapshot(), before)
 
 
 if __name__ == "__main__":
