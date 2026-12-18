@@ -20,17 +20,36 @@ def stream(*messages):
 
 
 class GraduatePhaseTests(unittest.TestCase):
+    def test_child_failure_evaluates_without_a_receipt_and_keeps_native_exit(self):
+        native_error = subprocess.CompletedProcess(["copilot"], 7, b"", b"")
+        status_result = subprocess.CompletedProcess([], 0, '{"status":"ok"}\n', "")
+        with mock.patch.dict(os.environ, {
+            "GRADUATE_PHASE": "analyze", "GRADUATE_ARGS": "Analyze the feature.",
+            "GRADUATE_FEATURE": "specs/example",
+        }), mock.patch("shutil.which", return_value="copilot"), mock.patch(
+            "subprocess.run", side_effect=[native_error, status_result],
+        ) as run, mock.patch("sys.stdout", new_callable=io.StringIO) as stdout, mock.patch("sys.stderr"):
+            self.assertEqual(launcher["main"](), 7)
+        invocation = run.call_args_list[1]
+        self.assertEqual(invocation.args[0][-1], "complete")
+        self.assertEqual(json.loads(invocation.kwargs["input"]), {
+            "feature_dir": str(Path("specs", "example").absolute()), "outcome": "failed",
+        })
+        self.assertEqual(stdout.getvalue(), "")
+
     def test_analyze_launch_overrides_inherited_phase_context_in_child_only(self):
-        response = stream('{"phase":"analyze","outcome":"complete"}').encode()
+        terminal = '{"phase":"analyze","outcome":"complete"}'
+        response = stream("Verified Analyze record is available.", terminal).encode()
         with mock.patch.dict(os.environ, {
             "GRADUATE_PHASE": "analyze", "GRADUATE_ARGS": "Analyze the selected feature.",
             "FACTORY_GRADUATE_PHASE": "tasks",
         }), mock.patch("shutil.which", return_value="copilot"), mock.patch(
             "subprocess.run", return_value=subprocess.CompletedProcess([], 0, response, b"")
-        ) as run, mock.patch("sys.stdout", new_callable=io.StringIO), mock.patch("sys.stderr"):
+        ) as run, mock.patch("sys.stdout", new_callable=io.StringIO) as stdout, mock.patch("sys.stderr"):
             self.assertEqual(launcher["main"](), 0)
             self.assertEqual(run.call_args.kwargs["env"]["FACTORY_GRADUATE_PHASE"], "analyze")
             self.assertEqual(os.environ["FACTORY_GRADUATE_PHASE"], "tasks")
+            self.assertEqual(stdout.getvalue(), terminal + "\n")
 
     def test_progress_and_hook_messages_are_not_phase_output(self):
         for phase, progress, outcome in (

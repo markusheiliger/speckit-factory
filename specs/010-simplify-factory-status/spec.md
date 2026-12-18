@@ -6,7 +6,9 @@
 
 **Status**: Completed
 
-**Depends on**: ["specs/009-portable-readiness-revalidation"]
+**Depends on**:
+
+- [009-portable-readiness-revalidation](../009-portable-readiness-revalidation/spec.md)
 
 **Input**: Make Factory Status validate and correct the recorded status of named specs or the selected feature. Remove the public `revalidate` argument and standalone freshness report. Keep evidence recording and lifecycle updates internal to Spec Kit hooks.
 

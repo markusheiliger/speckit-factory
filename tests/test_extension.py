@@ -249,6 +249,7 @@ class GraduateWorkflowStructureTests(unittest.TestCase):
         self.assertEqual({s["env"]["GRADUATE_PHASE"] for s in commands},
                          {"clarify", "plan", "tasks", "analyze"})
         self.assertTrue(all(s["type"] == "shell" and "phase.py" in s["run"] for s in commands))
+        self.assertTrue(all(s["env"]["GRADUATE_FEATURE"] == "{{ inputs.feature }}" for s in commands))
 
 
 class GraduateGatePoolTests(unittest.TestCase):

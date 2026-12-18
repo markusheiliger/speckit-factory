@@ -12,12 +12,13 @@ from status import migrate_legacy, migration_diagnostics
 
 
 STATUS_EVENTS = (
-    "before_plan", "before_tasks", "after_specify", "after_clarify", "after_plan",
+    "before_plan", "before_tasks", "before_analyze", "after_specify", "after_clarify", "after_plan",
     "after_tasks", "after_analyze", "after_implement", "after_converge",
 )
 CORE_COMMANDS = {
     "before_plan": "plan",
     "before_tasks": "tasks",
+    "before_analyze": "analyze",
     "after_specify": "specify",
     "after_clarify": "clarify",
     "after_plan": "plan",

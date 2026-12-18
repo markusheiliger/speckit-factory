@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-15
 
-**Status**: Draft
+**Status**: Completed
 
 **Input**: User description: "ensure the existing release workflow supports building a dev package each time we push to the repo. if the the same workflow is started manually the user can provide a release flag, that marks the package as release."
 

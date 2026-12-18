@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 
 def object_pairs(pairs):
@@ -52,8 +53,32 @@ def phase_outcome(stdout, phase, diagnostics):
     return outcome
 
 
+def evaluate_failed_phase() -> None:
+    feature = os.environ.get("GRADUATE_FEATURE")
+    if not feature:
+        print("Cannot evaluate the failed phase without its resolved feature directory.", file=sys.stderr)
+        return
+    try:
+        script = Path.cwd() / ".specify" / "extensions" / "factory" / "scripts" / "status.py"
+        payload = {"feature_dir": str(Path(feature).absolute()), "outcome": "failed"}
+        result = subprocess.run(
+            [sys.executable, str(script), "complete"], input=json.dumps(payload),
+            capture_output=True, encoding="utf-8", timeout=5, check=False,
+        )
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f"Status evaluation after phase failure could not complete: {error}", file=sys.stderr)
+        return
+    if result.stdout:
+        print(result.stdout.rstrip(), file=sys.stderr)
+    if result.stderr:
+        print(result.stderr.rstrip(), file=sys.stderr)
+    if result.returncode:
+        print(f"Status evaluation after phase failure exited with {result.returncode}.", file=sys.stderr)
+
+
 def main():
     sys.stderr.reconfigure(encoding="utf-8")
+    child_started = False
     try:
         phase = os.environ["GRADUATE_PHASE"]
         if not re.fullmatch("clarify|plan|tasks|analyze", phase):
@@ -64,8 +89,8 @@ def main():
         prompt = f"/speckit-{phase} {os.environ['GRADUATE_ARGS']} "
         if phase == "analyze":
             prompt += (
-                "The artifact analysis is read-only, but still execute the configured mandatory "
-                "after-Analyze hook when analysis completes, using graduate-intermediate mode. "
+                "The artifact analysis is read-only. Execute the configured Analyze evidence hooks "
+                "and provide verified finding counts to the after-hook on success. "
             )
         prompt += (
             "Keep progress, findings and hook diagnostics out of the final response; "
@@ -75,6 +100,7 @@ def main():
         approval = os.environ.get("SPECKIT_COPILOT_ALLOW_ALL_TOOLS", os.environ.get("SPECKIT_ALLOW_ALL_TOOLS"))
         if approval != "0":
             args.append("--yolo")
+        child_started = True
         result = subprocess.run(
             args,
             env={**os.environ, "FACTORY_GRADUATE_PHASE": phase},
@@ -84,9 +110,17 @@ def main():
             sys.stderr.buffer.write(result.stderr)
         result.check_returncode()
         outcome = phase_outcome(result.stdout.decode("utf-8"), phase, sys.stderr)
+        if outcome.get("outcome") in ("error", "failed"):
+            evaluate_failed_phase()
+        elif outcome.get("outcome") not in ("complete", "decision"):
+            raise ValueError(f"Unrecognized native phase outcome: {outcome.get('outcome')!r}")
         print(json.dumps(outcome, allow_nan=False, separators=(",", ":")))
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
         print(f"Graduate phase output rejected: {error}", file=sys.stderr)
+        if child_started:
+            evaluate_failed_phase()
+        if isinstance(error, subprocess.CalledProcessError) and error.returncode > 0:
+            return error.returncode
         return 1
     return 0
 

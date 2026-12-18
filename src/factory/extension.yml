@@ -55,11 +55,11 @@ hooks:
   after_specify:
     command: "speckit.factory.status"
     optional: false
-    description: "Set the successfully created feature specification to Draft"
+    description: "Evaluate Status after specification"
   after_clarify:
     command: "speckit.factory.status"
     optional: false
-    description: "Keep the specification in Draft after successful clarification"
+    description: "Evaluate Status after clarification"
   before_plan:
     command: "speckit.factory.status"
     optional: false
@@ -67,7 +67,7 @@ hooks:
   after_plan:
     command: "speckit.factory.status"
     optional: false
-    description: "Keep the specification in Draft after successful planning"
+    description: "Record verified plan evidence and evaluate Status"
   before_tasks:
     command: "speckit.factory.status"
     optional: false
@@ -75,19 +75,23 @@ hooks:
   after_tasks:
     command: "speckit.factory.status"
     optional: false
-    description: "Keep the specification in Draft after successful task generation"
+    description: "Record verified task evidence and evaluate Status"
+  before_analyze:
+    command: "speckit.factory.status"
+    optional: false
+    description: "Start measuring inputs for the Analyze record"
   after_analyze:
     command: "speckit.factory.status"
     optional: false
-    description: "Update lifecycle status from a successful analysis result"
+    description: "Record verified Analyze evidence and evaluate Status"
   after_implement:
     command: "speckit.factory.status"
     optional: false
-    description: "Mark the specification Completed only when every task is checked"
+    description: "Evaluate Status after implementation"
   after_converge:
     command: "speckit.factory.status"
     optional: false
-    description: "Return the specification to Ready when convergence appends tasks"
+    description: "Evaluate Status after convergence without recording evidence"
 
 tags:
   - "utility"

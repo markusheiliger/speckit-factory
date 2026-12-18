@@ -1,9 +1,10 @@
-"""Private helper for Factory lifecycle decisions and artifact freshness."""
+"""Private helper for Factory Status evaluation and artifact evidence."""
 
 import argparse
 import hashlib
 import json
 import os
+import posixpath
 import re
 import stat
 import sys
@@ -13,10 +14,12 @@ import uuid
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Literal, NamedTuple, TypedDict
+from urllib.parse import unquote
 
 
 ALLOWED_STATUSES = frozenset({"Draft", "Ready", "Completed"})
 STATUS_MARKER = b"**Status**:"
+UTF8_BOM = b"\xef\xbb\xbf"
 STATUS_LINE = re.compile(
     rb"^(?P<prefix>\*\*Status\*\*: )(?P<value>(?:[^ \t].*?)?)(?P<suffix>[ \t]*)$"
 )
@@ -30,7 +33,25 @@ CONTRACTS = "contracts/"
 DESIGN_DOCS = ("research.md", "data-model.md", "quickstart.md")
 TASK_LINE = re.compile(rb"^[ \t]*- \[([ xX])\][ \t]+(.+?)[ \t]*$")
 FENCE_START = re.compile(rb"^[ \t]{0,3}(`{3,}|~{3,})")
+BLOCK_QUOTE = re.compile(rb"^[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*>[ \t]?")
+LIST_MARKER = re.compile(rb"^(?:[-*+]|\d{1,9}[.)])[ \t]+")
+PARAGRAPH_BREAK = re.compile(
+    rb"^(?:#{1,6}(?:[ \t]+|$)|`{3,}|~{3,}|[-*+][ \t]+|1[.)][ \t]+|"
+    rb"(?:-[ \t]*){3,}$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$|"
+    rb"<!--|<\?|<![A-Z]|<!\[CDATA\[|</?(?:script|pre|style|textarea|div|table)(?:[ \t/>]|$))",
+    re.IGNORECASE,
+)
+SETEXT_UNDERLINE = re.compile(rb"^(?:=+|-+)[ \t]*$")
 Operation = Literal["plan", "tasks"]
+EvidenceOperation = Literal["plan", "tasks", "analyze"]
+ANALYZE_INPUTS = ("spec.md", "plan.md", "tasks.md")
+CLARIFICATION_MARKER = re.compile(rb"\[NEEDS CLARIFICATION(?:\]|:)")
+DEPENDENCY_LABEL = re.compile(rb"^\*\*Depends on\*\*:[ \t]*$", re.IGNORECASE)
+DEPENDENCY_NEAR_MISS = re.compile(rb"^[ \t]*(?:\*\*)?depends[ \t]+on(?:\*\*)?(?:[ \t]*:|$)", re.IGNORECASE)
+DEPENDENCY_LINK = re.compile(
+    rb'^[ \t]{0,3}[-*+][ \t]+\[[^\]\r\n]*\]\((?:<([^<>]+)>|([^ \t()<>]+))'
+    rb'(?:[ \t]+"[^"]*")?\)[ \t]*$'
+)
 
 
 class Baseline(TypedDict):
@@ -79,24 +100,37 @@ def _line_parts(line):
 
 
 def _status_value(content: bytes) -> tuple[slice | None, str]:
+    try:
+        content.decode("utf-8")
+    except UnicodeDecodeError:
+        return None, "Spec text is not valid UTF-8"
+    if b"\0" in content:
+        return None, "Spec text contains a NUL byte"
     candidates = []
     offset = 0
     frontmatter = False
     first_content = True
+    in_comment = False
     for line in content.splitlines(keepends=True):
         body, _ = _line_parts(line)
+        bom_size = len(UTF8_BOM) if offset == 0 and body.startswith(UTF8_BOM) else 0
+        body = body[bom_size:]
         if offset == 0 and body == b"---":
             frontmatter = True
         elif frontmatter:
             frontmatter = body not in {b"---", b"..."}
-        elif body.strip():
-            heading = HEADING.match(body)
+        else:
+            visible, in_comment = _strip_comments(body, in_comment)
+            if not visible.strip():
+                offset += len(line)
+                continue
+            heading = HEADING.match(visible)
             if heading and not (first_content and heading[1] == b"#"):
                 break
-            if body.lstrip().startswith((b"```", b"~~~")):
+            if visible.lstrip().startswith((b"```", b"~~~")):
                 break
-            if body.startswith(STATUS_MARKER):
-                candidates.append((offset, STATUS_LINE.fullmatch(body)))
+            if body.startswith(STATUS_MARKER) and visible.startswith(STATUS_MARKER):
+                candidates.append((offset + bom_size, STATUS_LINE.fullmatch(body)))
             first_content = False
         offset += len(line)
 
@@ -190,7 +224,7 @@ def _replace_bytes(
             result = _error(f"{path} changed during the update; no change was written.")
         else:
             os.replace(temporary_path, path)
-    except (OSError, ValueError) as error:
+    except (OSError, RuntimeError, ValueError) as error:
         result = _error(f"Could not safely update {path}: {error}")
     finally:
         if temporary_path is not None:
@@ -308,11 +342,18 @@ def _configured_roots(root: Path) -> tuple[str, ...]:
     return tuple(normalized)
 
 
-def _dependency_declaration(content: bytes) -> tuple[tuple[str, ...] | None, str]:
-    lines = []
+def _dependency_declaration(
+    content: bytes, identity: str, locations: tuple[str, ...]
+) -> tuple[tuple[str, ...] | None, str]:
+    dependencies: list[str] = []
+    seen = False
+    in_list = False
     frontmatter = False
     first_content = True
-    for line in content.splitlines():
+    in_comment = False
+    for line in content.removeprefix(UTF8_BOM).splitlines():
+        if not frontmatter:
+            line, in_comment = _strip_comments(line, in_comment)
         stripped = line.strip()
         if first_content and stripped == b"---":
             frontmatter = True
@@ -333,26 +374,55 @@ def _dependency_declaration(content: bytes) -> tuple[tuple[str, ...] | None, str
         if stripped.startswith((b"```", b"~~~")):
             break
         first_content = False
-        match = re.fullmatch(rb"\*\*Depends on\*\*: (.+)", line)
-        if match:
-            lines.append(match[1])
-    if not lines:
-        return (), ""
-    if len(lines) != 1:
-        return None, "Repeated Depends on declarations."
-    try:
-        value = json.loads(lines[0].decode("utf-8"))
-    except (UnicodeError, json.JSONDecodeError):
-        return None, "Depends on must be one JSON array of project-relative spec directories."
-    if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
-        return None, "Depends on must be one JSON array of project-relative spec directories."
-    for item in value:
-        if not _relative_identity(item):
-            return None, f"Invalid dependency directory ID: {item!r}."
-    return tuple(dict.fromkeys(portable_identity(item) for item in value)), ""
+        if DEPENDENCY_NEAR_MISS.match(line):
+            if seen or not DEPENDENCY_LABEL.fullmatch(line):
+                return None, "Use one **Depends on**: label followed by a list of relative Markdown links."
+            seen = in_list = True
+            continue
+        if not in_list:
+            continue
+        if re.match(rb"^\*\*[^*]+\*\*:", line):
+            in_list = False
+            continue
+        link = DEPENDENCY_LINK.fullmatch(line)
+        if link is None:
+            return None, "Each Depends on item must be one relative Markdown link."
+        raw_target = link[1] or link[2]
+        if re.search(rb"%(?![0-9A-Fa-f]{2})", raw_target):
+            return None, "Dependency link targets must use valid percent escapes."
+        try:
+            target = unquote(raw_target.decode("utf-8"), errors="strict")
+        except UnicodeDecodeError:
+            return None, "Dependency link targets must be UTF-8."
+        if target.startswith("/") or re.search(r"[:\\?#\x00-\x1f]", target):
+            return None, "Dependency link targets must be relative local paths."
+        resolved = posixpath.normpath(posixpath.join(identity, target))
+        if posixpath.basename(resolved) == "spec.md":
+            resolved = posixpath.dirname(resolved)
+        resolved = portable_identity(resolved)
+        if not _relative_identity(resolved) or not any(
+            resolved == location or resolved.startswith(location + "/") for location in locations
+        ):
+            return None, "Dependency link target is outside the configured discovery scope."
+        dependencies.append(resolved)
+    return tuple(dict.fromkeys(dependencies)), ""
 
 
 def discover_specs(root: Path) -> ProjectScope:
+    return _scan_specs(root)
+
+
+def _scan_specs(root: Path, keys: set[str] | None = None) -> ProjectScope:
+    # A guard needs only the target/prerequisite paths, their normalized aliases, and overlapping gaps.
+    folded = None if keys is None else {key.casefold() for key in keys}
+
+    def relevant(identity: str) -> bool:
+        if folded is None:
+            return True
+        key = identity.casefold()
+        return any(key == item or key.startswith(item + "/") or item.startswith(key + "/")
+                   for item in folded)
+
     try:
         root = root.resolve(strict=True)
     except OSError as error:
@@ -378,6 +448,8 @@ def discover_specs(root: Path) -> ProjectScope:
             issues.append({"code": "discovery_failed", "location": location})
 
     for location, scan_root in scan_roots:
+        if not relevant(location):
+            continue
         if _is_link(scan_root):
             discovery_failure(location)
             continue
@@ -410,8 +482,11 @@ def discover_specs(root: Path) -> ProjectScope:
             kept_dirs = []
             for name in dirs:
                 child = current / name
+                identity = portable_identity(child.relative_to(root))
+                if not relevant(identity):
+                    continue
                 if _is_link(child):
-                    discovery_failure(portable_identity(child.relative_to(root)))
+                    discovery_failure(identity)
                 else:
                     kept_dirs.append(name)
             dirs[:] = sorted(kept_dirs)
@@ -419,6 +494,7 @@ def discover_specs(root: Path) -> ProjectScope:
                 continue
             spec_path = current / "spec.md"
             identity = portable_identity(current.relative_to(root))
+            indexed = folded is None or identity.casefold() in folded
             try:
                 if _is_link(spec_path):
                     discovery_failure(identity)
@@ -427,12 +503,15 @@ def discover_specs(root: Path) -> ProjectScope:
                 if not exact_path.is_relative_to(root) or not stat.S_ISREG(exact_path.stat().st_mode):
                     discovery_failure(identity)
                     continue
+                if not indexed:
+                    continue
                 if exact_path in physical_paths:
                     continue
                 physical_paths.add(exact_path)
             except (OSError, RuntimeError, ValueError):
-                candidate_identities.append(identity)
-                issues.append({"code": "spec_unreadable", "feature": identity})
+                if indexed:
+                    candidate_identities.append(identity)
+                    issues.append({"code": "spec_unreadable", "feature": identity})
                 continue
             candidate_identities.append(identity)
             if identity in identity_paths and identity_paths[identity] != exact_path:
@@ -459,7 +538,9 @@ def discover_specs(root: Path) -> ProjectScope:
                     status_issue = f"Unrecognized Status value {decoded!r}."
             if current_status is None:
                 issues.append({"code": "status_unverified", "feature": identity})
-            dependencies, dependency_issue = _dependency_declaration(content)
+            dependencies, dependency_issue = _dependency_declaration(
+                content, identity, ("specs", *additional_roots)
+            )
             discovered[identity] = SpecEntry(
                 identity, current, exact_path, content, current_status, status_issue,
                 dependencies, dependency_issue,
@@ -497,9 +578,13 @@ def _legacy_record_path(root: Path, feature: Path, operation: Operation) -> Path
     return root / ".specify" / "factory" / "freshness" / _feature_key(feature) / f"{operation}.json"
 
 
-def _record_path(root: Path, feature: Path, operation: Operation) -> Path:
+def _record_location(root: Path, feature: Path, operation: EvidenceOperation) -> Path:
     identity = portable_identity(feature.relative_to(root))
-    path = root / ".specify" / "factory" / "freshness-v2" / _sha256(identity.encode("utf-8")) / f"{operation}.json"
+    return root / ".specify" / "factory" / "freshness-v2" / _sha256(identity.encode("utf-8")) / f"{operation}.json"
+
+
+def _record_path(root: Path, feature: Path, operation: EvidenceOperation) -> Path:
+    path = _record_location(root, feature, operation)
     if path.resolve() != path or _is_link(path):
         raise ValueError(f"Freshness records must not be redirected by links: {path}")
     return path
@@ -632,14 +717,20 @@ def _snapshot(
 
 def begin_attempt(payload: Mapping[str, object]) -> dict:
     return {"status": "started", "attempt_id": uuid.uuid4().hex,
-            "operation": _operation(payload.get("operation"))}
+            "operation": _evidence_operation(payload.get("operation"))}
+
+
+def _evidence_operation(value: object) -> EvidenceOperation:
+    return "analyze" if value == "analyze" else _operation(value)
 
 
 def measure_inputs(root: Path, payload: Mapping[str, object]) -> dict:
-    operation = _operation(payload.get("operation"))
+    operation = _evidence_operation(payload.get("operation"))
     attempt = _attempt_id(payload.get("attempt_id"))
     feature = _feature(payload.get("feature_dir"))
-    snapshot = _snapshot(root, feature, operation, deliver=True)
+    _within(feature, root)
+    snapshot = (_analyze_snapshot(root, feature, deliver=True) if operation == "analyze"
+                else _snapshot(root, feature, operation, deliver=True))
     if snapshot.issues:
         return _skipped("Could not deliver measured inputs: " + "; ".join(snapshot.issues))
     return {"status": "measured", "attempt_id": attempt, "operation": operation,
@@ -960,58 +1051,44 @@ def _reason_key(item: Mapping[str, object]) -> tuple:
     )
 
 
-def _add_reason(reasons: list[dict], reason: dict) -> None:
-    if reason not in reasons:
-        reasons.append(reason)
+class ReadFailure(NamedTuple):
+    kind: str
+    detail: str
 
 
-def _local_readiness(root: Path, entry: SpecEntry) -> list[dict]:
-    reasons: list[dict] = []
-    artifact_states = {}
-    for operation in ("plan", "tasks"):
-        artifact = f"{operation}.md"
-        result = _freshness(root, entry.directory, operation, detailed=True)
-        artifact_states[operation] = result["state"]
-        if result["state"] == "missing":
-            _add_reason(reasons, {"code": "artifact_missing", "artifact": artifact})
-        elif result["state"] == "stale":
-            _add_reason(reasons, {
-                "code": "artifact_stale", "artifact": artifact,
-                "inputs": result.get("changed_inputs", []),
-            })
-        elif result["state"] == "unknown":
-            code = "artifact_read_failed" if result.get("operational") else "artifact_unknown"
-            _add_reason(reasons, {"code": code, "artifact": artifact, "detail": result["reason"]})
-    if artifact_states["tasks"] != "missing":
-        entries, verified = _task_inventory(entry.directory)
-        if not verified:
-            _add_reason(reasons, {"code": "tasks_unverified"})
-        elif b" " not in entries:
-            _add_reason(reasons, {"code": "no_unchecked_tasks"})
-    return reasons
-
-
-def _readiness_guard_snapshot(root: Path, feature: Path) -> dict[str, object]:
+def _readiness_guard_snapshot(root: Path, feature: Path, *, task_only: bool = False) -> dict[str, object]:
     snapshot: dict[str, object] = {}
 
-    def capture(path: Path, boundary: Path) -> bytes | tuple[str, str] | None:
-        content: bytes | tuple[str, str] | None
+    def capture(path: Path, boundary: Path) -> bytes | ReadFailure | None:
+        content: bytes | ReadFailure | None
         try:
             content = _read_file(path, boundary, optional=True)
         except (OSError, RuntimeError, ValueError) as error:
-            content = (type(error).__name__, str(error))
+            content = ReadFailure(type(error).__name__, str(error))
         snapshot[portable_identity(path.relative_to(root))] = content
         return content
 
+    def capture_record(operation: EvidenceOperation) -> bytes | ReadFailure | None:
+        path = _record_location(root, feature, operation)
+        try:
+            return capture(_record_path(root, feature, operation), root)
+        except (OSError, RuntimeError, ValueError) as error:
+            issue = ReadFailure(type(error).__name__, str(error))
+            snapshot[portable_identity(path.relative_to(root))] = issue
+            return issue
+
     capture(feature / "spec.md", feature)
-    plan = capture(feature / "plan.md", feature)
     tasks = capture(feature / "tasks.md", feature)
+    if task_only:
+        return snapshot
+    plan = capture(feature / "plan.md", feature)
     capture(root / CONSTITUTION, root)
     for operation, output in (("plan", plan), ("tasks", tasks)):
         if output is not None:
-            baseline = capture(_record_path(root, feature, operation), root)
+            baseline = capture_record(operation)
             if baseline is None:
                 capture(_legacy_record_path(root, feature, operation), root)
+    capture_record("analyze")
     for name in DESIGN_DOCS:
         capture(feature / name, feature)
 
@@ -1030,32 +1107,8 @@ def _readiness_guard_snapshot(root: Path, feature: Path) -> dict[str, object]:
                 for name in sorted(files):
                     capture(Path(folder) / name, feature)
     except (OSError, RuntimeError, ValueError) as error:
-        snapshot[contracts_key] = (type(error).__name__, str(error))
+        snapshot[contracts_key] = ReadFailure(type(error).__name__, str(error))
     return snapshot
-
-
-class ReadyObservation(NamedTuple):
-    reasons: list[dict]
-    blockers: list[dict]
-    inputs: dict[str, object] | None
-
-
-def _observe_ready(root: Path, entry: SpecEntry) -> ReadyObservation:
-    try:
-        before = _readiness_guard_snapshot(root, entry.directory)
-        reasons = _local_readiness(root, entry)
-        after = _readiness_guard_snapshot(root, entry.directory)
-        if before != after or before[entry.identity + "/spec.md"] != entry.content:
-            return ReadyObservation([{"code": "readiness_inputs_changed"}], [], None)
-    except (OSError, RuntimeError, ValueError) as error:
-        return ReadyObservation(
-            [{"code": "readiness_inputs_unverified", "detail": str(error)}], [], None
-        )
-    blockers = [
-        reason for reason in reasons
-        if reason["code"] in {"artifact_missing", "artifact_stale", "no_unchecked_tasks"}
-    ]
-    return ReadyObservation(reasons, blockers, before)
 
 
 def _hidden_by_gap(scope: ProjectScope, identity: str) -> bool:
@@ -1087,7 +1140,7 @@ def _target_result(identity: str, outcome: str, reasons: list[dict]) -> dict:
     }
 
 
-def _validate_targets(root: Path, payload: Mapping[str, object]) -> list[dict]:
+def _requested_identities(root: Path, payload: Mapping[str, object]) -> list[str]:
     if set(payload) == {"feature_dir"}:
         selected = payload["feature_dir"]
         if not isinstance(selected, str) or not Path(selected).is_absolute():
@@ -1104,109 +1157,7 @@ def _validate_targets(root: Path, payload: Mapping[str, object]) -> list[dict]:
         identities = list(dict.fromkeys(values))
     else:
         raise ValueError("Supply either the native feature directory or exact spec IDs, not both.")
-
-    try:
-        scope = discover_specs(root)
-    except (OSError, RuntimeError, ValueError) as error:
-        code = "invalid_spec_locations" if isinstance(error, InvalidSpecLocations) else "invalid_project"
-        return [
-            _target_result(identity, "inconclusive", [{"code": code, "detail": str(error)}])
-            for identity in identities
-        ]
-
-    outcomes: dict[str, dict] = {}
-    pending: set[str] = set()
-    for identity in identities:
-        issue = (
-            _target_issue(scope, identity)
-            if _relative_identity(identity) and portable_identity(identity) == identity
-            else "invalid_spec_id"
-        )
-        if issue:
-            outcomes[identity] = _target_result(identity, "inconclusive", [{"code": issue}])
-        elif scope.specs[identity].status == "Ready":
-            pending.add(identity)
-        else:
-            outcomes[identity] = _target_result(identity, "unchanged", [])
-
-    named = set(identities)
-    observations: dict[str, ReadyObservation] = {}
-    failed: set[str] = set()
-
-    def observe(identity: str) -> ReadyObservation:
-        if identity not in observations:
-            observations[identity] = _observe_ready(root, scope.specs[identity])
-        return observations[identity]
-
-    def prerequisite_check(identity: str) -> str | None:
-        observed = observe(identity)
-        if observed.blockers and identity not in named:
-            return "dependency_not_ready"
-        if observed.reasons or identity in failed:
-            return "dependency_unverified"
-        return None
-
-    def decision(identity: str):
-        observed = observe(identity)
-        related: set[str] = set()
-        reasons, _ = _dependency_reasons(
-            scope, identity, prerequisite_check=prerequisite_check, visited=related
-        )
-        blockers = [
-            reason for reason in reasons
-            if reason["code"] not in {"dependency_unverified", "invalid_dependency_declaration"}
-        ]
-        return observed, reasons, blockers, related
-
-    # Iterate in a stable order: only confirmed Draft writes propagate between named targets.
-    while True:
-        progress = False
-        for identity in sorted(pending):
-            observed, _, blockers, related = decision(identity)
-            if not observed.blockers and not blockers:
-                continue
-            entry = scope.specs[identity]
-            proof = observed.blockers or blockers
-
-            def verify() -> None:
-                current = discover_specs(root)
-                affected = {identity} if observed.blockers else related | {identity}
-                if current.additional_roots != scope.additional_roots or any(
-                    _target_issue(current, key) != _target_issue(scope, key)
-                    or current.specs.get(key) != scope.specs.get(key)
-                    for key in affected
-                ):
-                    raise ValueError("A relevant spec or its discovery scope changed during validation.")
-                evidence = {identity} if observed.blockers else {
-                    reason["dependency"] for reason in proof if reason["code"] == "dependency_not_ready"
-                }
-                for key in evidence:
-                    if _readiness_guard_snapshot(root, scope.specs[key].directory) != observe(key).inputs:
-                        raise ValueError("Readiness inputs changed during validation.")
-
-            write = _guarded_status(entry.path, entry.content, "Draft", verify)
-            pending.remove(identity)
-            if write["status"] == "updated":
-                value, _ = _status_value(entry.content)
-                assert value is not None
-                content = entry.content[:value.start] + b"Draft" + entry.content[value.stop:]
-                scope.specs[identity] = entry._replace(content=content, status="Draft")
-                outcomes[identity] = _target_result(identity, "corrected", proof)
-                progress = True
-            else:
-                failed.add(identity)
-                code = "spec_changed" if "changed during" in write["message"] else "status_write_failed"
-                outcomes[identity] = _target_result(
-                    identity, "inconclusive", [*proof, {"code": code, "detail": write["message"]}]
-                )
-        if not progress:
-            break
-
-    for identity in pending:
-        observed, dependency_reasons, _, _ = decision(identity)
-        reasons = observed.reasons + dependency_reasons
-        outcomes[identity] = _target_result(identity, "inconclusive" if reasons else "unchanged", reasons)
-    return [outcomes[identity] for identity in identities]
+    return identities
 
 
 def _status_diagnostic(reason: Mapping[str, object]) -> str:
@@ -1223,7 +1174,7 @@ def _status_diagnostic(reason: Mapping[str, object]) -> str:
         "dependency_draft": "bring the Draft prerequisite to Ready or Completed.",
         "dependency_not_ready": "run Status on that prerequisite and resolve its readiness blockers.",
         "dependency_unverified": "repair discovery or prerequisite evidence and rerun.",
-        "invalid_dependency_declaration": "correct the Depends on JSON array in the spec header.",
+        "invalid_dependency_declaration": "use a Depends on list of relative Markdown links in the spec header.",
         "spec_changed": "review concurrent changes, then rerun Status.",
         "status_write_failed": "repair write access or concurrent edits, then rerun Status.",
         "readiness_inputs_changed": "review concurrent artifact or evidence edits, then rerun Status.",
@@ -1236,6 +1187,17 @@ def _status_diagnostic(reason: Mapping[str, object]) -> str:
         "spec_unreadable": "restore read access to spec.md.",
         "status_unverified": "verify that spec.md has a single recognized Status field.",
         "ambiguous_spec_identity": "resolve the colliding feature directory identities.",
+        "baseline_missing": "regenerate this artifact with the measured authoring flow.",
+        "baseline_mismatch": "regenerate this artifact after reviewing its contents and evidence.",
+        "analysis_missing": "run Analyze with the Factory evidence hook.",
+        "analysis_stale": "run Analyze against the current artifacts.",
+        "analysis_findings": "resolve the critical and high findings and rerun Analyze.",
+        "analysis_unreadable": "repair or regenerate the Analyze evidence.",
+        "clarification_marker": "resolve the outstanding clarification.",
+        "clarification_unverified": "restore readable UTF-8 content and close literal fences or comments.",
+        "tasks_complete": "all tasks are checked.",
+        "implementation_in_progress": "checked and unchecked tasks remain.",
+        "readiness_verified": "all readiness rules passed.",
     }
     details = []
     for key in ("artifact", "dependency", "inputs", "detail"):
@@ -1246,7 +1208,9 @@ def _status_diagnostic(reason: Mapping[str, object]) -> str:
             details.extend(str(item) for item in value)
     code = str(reason["code"])
     context = f" ({', '.join(details)})" if details else ""
-    return f"{code.replace('_', ' ').capitalize()}{context}; {remedies[code]}"
+    rule = reason.get("rule")
+    prefix = f"{rule}: " if rule else ""
+    return f"{prefix}{code.replace('_', ' ').capitalize()}{context}; {remedies[code]}"
 
 
 def update_status(spec_path, target):
@@ -1292,59 +1256,105 @@ def update_status(spec_path, target):
     }
 
 
+def _strip_comments(line: bytes, in_comment: bool) -> tuple[bytes, bool]:
+    if in_comment:
+        if b"-->" not in line:
+            return b"", True
+        line = line.split(b"-->", 1)[1]
+    while b"<!--" in line:
+        before, after = line.split(b"<!--", 1)
+        if b"-->" not in after:
+            return before, True
+        line = before + after.split(b"-->", 1)[1]
+    return line, False
+
+
+def _closes_fence(line: bytes, fence: bytes) -> bool:
+    stripped = line.lstrip(b" \t")
+    marker = stripped.rstrip(b" \t")
+    return (len(line) - len(stripped) <= 3 and len(marker) >= len(fence)
+            and not marker.strip(fence[:1]))
+
+
+def _visible_lines(content: bytes) -> tuple[list[bytes], bool]:
+    if b"\0" in content:
+        return [], False
+    try:
+        text = content.decode("utf-8")
+    except UnicodeError:
+        return [], False
+    lines = []
+    fence = None
+    in_comment = False
+    quote_paragraph = False
+    quote_fence = None
+    quote_comment = False
+    for raw_line in text.splitlines():
+        line = raw_line.encode("utf-8")
+        if fence is not None:
+            if _closes_fence(line, fence):
+                fence = None
+            continue
+        if in_comment:
+            if b"-->" not in line:
+                continue
+            line = line.split(b"-->", 1)[1]
+            in_comment = False
+        explicit_quote = BLOCK_QUOTE.match(line)
+        if not explicit_quote:
+            stripped = line.lstrip(b" \t")
+            # CommonMark allows the quote prefix to be omitted on paragraph continuations.
+            if quote_paragraph and stripped and not PARAGRAPH_BREAK.match(stripped):
+                continue
+            line, in_comment = _strip_comments(line, in_comment)
+            explicit_quote = BLOCK_QUOTE.match(line)
+        if explicit_quote:
+            quote_content = line[explicit_quote.end():]
+            while nested := BLOCK_QUOTE.match(quote_content):
+                quote_content = quote_content[nested.end():]
+            if quote_fence is not None:
+                if _closes_fence(quote_content, quote_fence):
+                    quote_fence = None
+                continue
+            while item := LIST_MARKER.match(quote_content):
+                quote_content = quote_content[item.end():]
+            stripped = quote_content.lstrip(b" \t")
+            if quote_comment or stripped.startswith(b"<!--"):
+                _, quote_comment = _strip_comments(stripped, quote_comment)
+                quote_paragraph = False
+                continue
+            if start := FENCE_START.match(quote_content):
+                quote_fence = start[1]
+                quote_paragraph = False
+                continue
+            if not stripped:
+                quote_paragraph = False
+            elif len(quote_content) - len(stripped) < 4:
+                quote_paragraph = not PARAGRAPH_BREAK.match(stripped) and not (
+                    quote_paragraph and SETEXT_UNDERLINE.fullmatch(stripped)
+                )
+            continue
+        quote_paragraph = False
+        quote_fence = None
+        quote_comment = False
+        if start := FENCE_START.match(line):
+            fence = start[1]
+            continue
+        lines.append(line)
+    return lines, fence is None and not in_comment
+
+
+def _inventory_from_bytes(content: bytes) -> tuple[list[bytes], bool]:
+    lines, verified = _visible_lines(content)
+    return [match[1] for line in lines if (match := TASK_LINE.fullmatch(line))], verified
+
+
 def _task_inventory(feature: Path) -> tuple[list[bytes], bool]:
     try:
         content = _read_file(feature / "tasks.md", feature)
-        if content is None or b"\0" in content:
-            return [], False
-        text = content.decode("utf-8")
-    except (OSError, RuntimeError, UnicodeError, ValueError):
+    except (OSError, RuntimeError, ValueError):
         return [], False
-
-    entries = []
-    fence_char = None
-    fence_size = 0
-    in_comment = False
-    for raw_line in text.splitlines():
-        line = raw_line.encode("utf-8")
-        if fence_char is not None:
-            closing = re.match(rb"^[ \t]{0,3}(" + re.escape(fence_char) + rb"{"
-                               + str(fence_size).encode("ascii") + rb",})[ \t]*$", line)
-            if closing:
-                fence_char = None
-            continue
-        if in_comment:
-            if b"-->" in line:
-                line = line.split(b"-->", 1)[1]
-                in_comment = False
-            else:
-                continue
-        while b"<!--" in line:
-            before, after = line.split(b"<!--", 1)
-            if b"-->" in after:
-                line = before + after.split(b"-->", 1)[1]
-            else:
-                line = before
-                in_comment = True
-                break
-        if in_comment:
-            continue
-        fence = FENCE_START.match(line)
-        if fence:
-            marker = fence[1]
-            fence_char, fence_size = marker[:1], len(marker)
-            continue
-        if re.match(rb"^[ \t]{0,3}>", line):
-            continue
-        match = TASK_LINE.fullmatch(line)
-        if match:
-            entries.append(match[1])
-    return entries, fence_char is None and not in_comment
-
-
-def _task_entries(feature: Path) -> list[bytes]:
-    entries, _ = _task_inventory(feature)
-    return entries
+    return _inventory_from_bytes(content) if content is not None else ([], False)
 
 
 def _dependency_reasons(
@@ -1378,7 +1388,10 @@ def _dependency_reasons(
             return
         if entry.dependencies is None:
             uncertain = True
-            add("invalid_dependency_declaration", owner)
+            if owner == feature:
+                add("invalid_dependency_declaration", owner)
+            else:
+                add("dependency_unverified", owner)
             return
         for dependency in entry.dependencies:
             if visited is not None:
@@ -1416,7 +1429,7 @@ def _dependency_reasons(
                 uncertain = True
                 add("dependency_unverified", dependency)
                 continue
-            if target_status == "Ready" and prerequisite_check is not None:
+            if prerequisite_check is not None:
                 code = prerequisite_check(dependency)
                 if code is not None:
                     uncertain |= code == "dependency_unverified"
@@ -1442,7 +1455,288 @@ def _guarded_status(
     error = _replace_bytes(path, content, replacement, verify)
     if error is not None:
         return error
+    try:
+        if _existing_bytes(path) != replacement:
+            return _error(f"Could not confirm the Status write to {path}: the resulting bytes differ.")
+    except OSError as error:
+        return _error(f"Could not confirm the Status write to {path}: {error}")
     return {"status": "updated", "target": target, "message": f"Status updated to {target}."}
+
+
+INCONCLUSIVE_CODES = frozenset({
+    "artifact_read_failed", "tasks_unverified", "analysis_unreadable",
+    "invalid_dependency_declaration", "dependency_unverified", "readiness_inputs_changed",
+    "clarification_unverified",
+})
+
+
+def _analyze_snapshot(root: Path, feature: Path, *, deliver: bool = False) -> Snapshot:
+    fingerprints, buffers, issues = {}, {}, []
+    for name in ANALYZE_INPUTS:
+        try:
+            content = _read_file(feature / name, feature, optional=True)
+            if content is None:
+                raise ValueError(f"{name} is missing.")
+            if b"\0" in content:
+                raise ValueError("Expected UTF-8 text without NUL bytes.")
+            text = content.decode("utf-8")
+            fingerprints[name] = _fingerprint(content, spec=name == "spec.md")
+            if deliver:
+                buffers[name] = text
+        except (OSError, RuntimeError, ValueError) as error:
+            issues.append(f"{name}: {error}")
+    return Snapshot(fingerprints, buffers, issues)
+
+
+def _analyze_reason(root: Path, feature: Path, raw: object) -> dict | None:
+    if raw is None:
+        return {"rule": "R6", "code": "analysis_missing"}
+    if not isinstance(raw, bytes):
+        return {"rule": "R6", "code": "analysis_unreadable", "detail": str(raw)}
+    try:
+        record = json.loads(raw)
+        if (
+            not isinstance(record, dict) or type(record.get("version")) is not int
+            or record["version"] != BASELINE_VERSION or record.get("operation") != "analyze"
+            or record.get("feature") != portable_identity(feature.relative_to(root))
+        ):
+            raise ValueError("Invalid Analyze record identity or format.")
+        critical, high = (_finding_count(record, key) for key in ("critical", "high"))
+        inputs = record.get("inputs")
+        if not isinstance(inputs, dict) or set(inputs) != set(ANALYZE_INPUTS) or not all(
+            _is_digest(value) for value in inputs.values()
+        ):
+            raise ValueError("Analyze record is missing verified inputs.")
+    except ValueError as error:
+        return {"rule": "R6", "code": "analysis_unreadable", "detail": str(error)}
+    current = _analyze_snapshot(root, feature)
+    if critical or high:
+        return {"rule": "R6", "code": "analysis_findings", "detail": f"{critical} critical, {high} high"}
+    changed = sorted(name for name, value in current.fingerprints.items() if inputs[name] != value)
+    if changed:
+        return {"rule": "R6", "code": "analysis_stale", "inputs": changed}
+    if current.issues:
+        return {"rule": "R6", "code": "analysis_unreadable", "detail": "; ".join(current.issues)}
+    return None
+
+
+class Observation(NamedTuple):
+    phase_status: str | None
+    reasons: list[dict]
+    inputs: dict[str, object]
+
+
+def _observe_status(root: Path, entry: SpecEntry) -> Observation:
+    prefix = entry.identity + "/"
+    before = _readiness_guard_snapshot(root, entry.directory, task_only=True)
+    task_content = before[prefix + "tasks.md"]
+    tasks, verified = _inventory_from_bytes(task_content) if isinstance(task_content, bytes) else ([], False)
+    phase_status = None
+    reasons: list[dict] = []
+    if verified and tasks and b" " not in tasks:
+        phase_status = "Completed"
+        reasons.append({"rule": "P2", "code": "tasks_complete"})
+    elif verified and b" " in tasks and any(task != b" " for task in tasks) and entry.status != "Draft":
+        phase_status = "Ready"
+        reasons.append({"rule": "FR-004a", "code": "implementation_in_progress"})
+    if not phase_status:
+        extended = _readiness_guard_snapshot(root, entry.directory)
+        if any(extended.get(name) != content for name, content in before.items()):
+            return Observation(None, [{"rule": "write", "code": "readiness_inputs_changed"}], {})
+        before = extended
+        for operation, existence, freshness in (("plan", "R1", "R2"), ("tasks", "R3", "R4")):
+            artifact = operation + ".md"
+            result = _freshness(root, entry.directory, operation, detailed=True)
+            state = result["state"]
+            if state == "missing":
+                reasons.append({"rule": existence, "code": "artifact_missing", "artifact": artifact})
+            elif state == "stale":
+                reasons.append({"rule": freshness, "code": "artifact_stale", "artifact": artifact,
+                                "inputs": result["changed_inputs"]})
+            elif state == "unknown":
+                detail = result["reason"]
+                records = [before.get(portable_identity(path.relative_to(root))) for path in (
+                    _record_location(root, entry.directory, operation),
+                    _legacy_record_path(root, entry.directory, operation),
+                )]
+                code = ("artifact_read_failed" if result["operational"] or any(
+                    isinstance(value, ReadFailure) for value in (before[prefix + artifact], *records)
+                ) else "baseline_missing" if all(value is None for value in records) else "baseline_mismatch")
+                reasons.append({"rule": freshness, "code": code, "artifact": artifact, "detail": detail})
+        if task_content is not None and not verified:
+            reasons.append({"rule": "R5", "code": "tasks_unverified"})
+        elif verified and b" " not in tasks:
+            reasons.append({"rule": "R5", "code": "no_unchecked_tasks"})
+        analyze_key = portable_identity(_record_location(root, entry.directory, "analyze").relative_to(root))
+        analyze = _analyze_reason(root, entry.directory, before[analyze_key])
+        if analyze is not None:
+            reasons.append(analyze)
+        for name, content in before.items():
+            if not name.startswith(prefix):
+                continue
+            artifact = name[len(prefix):]
+            if artifact == "contracts" and isinstance(content, ReadFailure):
+                reasons.append({"rule": "R9", "code": "clarification_unverified",
+                                "artifact": artifact, "detail": content.detail})
+            if artifact not in {"spec.md", "plan.md", "tasks.md", *DESIGN_DOCS} and not artifact.startswith(CONTRACTS):
+                continue
+            if content is None:
+                continue
+            if isinstance(content, bytes):
+                lines, verifiable = _visible_lines(content)
+                if any(CLARIFICATION_MARKER.search(line) for line in lines):
+                    reasons.append({"rule": "R9", "code": "clarification_marker", "artifact": artifact})
+                if verifiable:
+                    continue
+            reasons.append({"rule": "R9", "code": "clarification_unverified", "artifact": artifact})
+    after = _readiness_guard_snapshot(root, entry.directory, task_only=phase_status is not None)
+    if (before[prefix + "spec.md"] != entry.content
+            or any(after.get(name) != content for name, content in before.items())
+            or (not phase_status and before.keys() != after.keys())):
+        return Observation(None, [{"rule": "write", "code": "readiness_inputs_changed"}], {})
+    return Observation(phase_status, reasons, before)
+
+
+def evaluate_status(root: Path, payload: Mapping[str, object]) -> list[dict]:
+    identities = _requested_identities(root, payload)
+    named = set(identities)
+
+    def result(identity: str, outcome: str, reasons: list[dict], previous=None, current=None) -> dict:
+        return {
+            **_target_result(identity, outcome, reasons),
+            "previous": previous, "status": current,
+            "role": "target" if identity in named else "dependent",
+        }
+
+    try:
+        scope = discover_specs(root)
+    except (OSError, RuntimeError, ValueError) as error:
+        code = "invalid_spec_locations" if isinstance(error, InvalidSpecLocations) else "invalid_project"
+        return [result(key, "inconclusive", [{"rule": "P1", "code": code, "detail": str(error)}])
+                for key in identities]
+
+    original = {key: entry.status for key, entry in scope.specs.items()}
+    reverse: dict[str, set[str]] = {}
+    for identity, entry in scope.specs.items():
+        for prerequisite in entry.dependencies or ():
+            reverse.setdefault(prerequisite, set()).add(identity)
+    outcomes: dict[str, dict] = {}
+    observations: dict[str, Observation] = {}
+    failed: set[str] = set()
+    pending = set(identities)
+
+    def observe(identity: str) -> Observation:
+        if identity not in observations:
+            observations[identity] = _observe_status(root, scope.specs[identity])
+        return observations[identity]
+
+    def dependency_check(identity: str) -> str | None:
+        if identity in failed:
+            return "dependency_unverified"
+        observation = observe(identity)
+        if observation.phase_status is not None:
+            return None
+        if any(reason["code"] not in INCONCLUSIVE_CODES for reason in observation.reasons):
+            return "dependency_not_ready"
+        return "dependency_unverified" if observation.reasons else None
+
+    def ordered(root_ids: set[str]) -> list[str]:
+        order: list[str] = []
+        seen: set[str] = set()
+        def visit(identity: str) -> None:
+            if identity in seen:
+                return
+            seen.add(identity)
+            entry = scope.specs.get(identity)
+            if entry is not None:
+                for prerequisite in sorted(entry.dependencies or ()):
+                    visit(prerequisite)
+            if identity in root_ids:
+                order.append(identity)
+        for identity in sorted(root_ids):
+            visit(identity)
+        return order
+
+    while pending:
+        batch, pending = pending, set()
+        for identity in ordered(batch):
+            if identity in failed:
+                continue
+            issue = (_target_issue(scope, identity) if _relative_identity(identity)
+                     and portable_identity(identity) == identity else "invalid_spec_id")
+            if issue:
+                outcomes[identity] = result(identity, "inconclusive", [{"rule": "P1", "code": issue}])
+                continue
+            entry = scope.specs[identity]
+            observation = observe(identity)
+            related: set[str] = set()
+            reasons = list(observation.reasons)
+            desired = observation.phase_status
+            if desired is None and observation.inputs:
+                dependency_reasons, _ = _dependency_reasons(
+                    scope, identity, prerequisite_check=dependency_check, visited=related
+                )
+                reasons.extend({**reason, "rule": "R7" if reason["code"] == "invalid_dependency_declaration"
+                                and reason.get("dependency") == identity else "R8"}
+                               for reason in dependency_reasons)
+                for reason in reasons:
+                    if reason["rule"] == "R7":
+                        reason["detail"] = entry.dependency_issue
+                if any(reason["code"] not in INCONCLUSIVE_CODES for reason in reasons):
+                    desired = "Draft"
+                elif not reasons:
+                    desired = "Ready"
+                    reasons.append({"rule": "R1-R9", "code": "readiness_verified"})
+            if desired is None:
+                outcomes[identity] = result(identity, "inconclusive", reasons, original[identity], entry.status)
+                continue
+            if desired != entry.status:
+                def verify() -> None:
+                    current = _scan_specs(root, {identity, *related})
+                    if current.additional_roots != scope.additional_roots:
+                        raise ValueError("Discovery scope changed during evaluation.")
+                    for key in {identity, *related}:
+                        if current.specs.get(key) != scope.specs.get(key) or (
+                            _target_issue(current, key) != _target_issue(scope, key)
+                        ):
+                            raise ValueError(f"{key} changed during evaluation.")
+                        if key in observations:
+                            inputs = observations[key].inputs
+                            actual = _readiness_guard_snapshot(
+                                root, scope.specs[key].directory, task_only=observations[key].phase_status is not None,
+                            )
+                            if any(actual.get(name) != value for name, value in inputs.items()) or (
+                                observations[key].phase_status is None and inputs.keys() != actual.keys()
+                            ):
+                                raise ValueError(f"Evidence for {key} changed during evaluation.")
+
+                write = _guarded_status(entry.path, entry.content, desired, verify)
+                if write["status"] != "updated":
+                    failed.add(identity)
+                    code = "readiness_inputs_changed" if "changed during" in write["message"] else "status_write_failed"
+                    outcomes[identity] = result(identity, "inconclusive", [
+                        *reasons, {"rule": "write", "code": code, "detail": write["message"]},
+                    ], original[identity])
+                    continue
+                value, _ = _status_value(entry.content)
+                assert value is not None
+                replacement = entry.content[:value.start] + desired.encode("ascii") + entry.content[value.stop:]
+                scope.specs[identity] = entry._replace(content=replacement, status=desired)
+                observations.pop(identity, None)
+                dependents = list(reverse.get(identity, ()))
+                seen = {identity}
+                while dependents:
+                    key = dependents.pop()
+                    if key not in seen:
+                        seen.add(key)
+                        pending.add(key)
+                        dependents.extend(reverse.get(key, ()))
+            outcome = "corrected" if desired != original[identity] else "unchanged"
+            outcomes[identity] = result(identity, outcome, reasons, original[identity], desired)
+    return [outcomes[key] for key in identities] + [
+        outcomes[key] for key in sorted(outcomes.keys() - named)
+        if outcomes[key]["outcome"] == "corrected" or key in failed
+    ]
 
 
 def _finding_count(payload: Mapping[str, object], key: str) -> int:
@@ -1452,129 +1746,56 @@ def _finding_count(payload: Mapping[str, object], key: str) -> int:
     return value
 
 
-def _lifecycle_target(feature: Path, payload: Mapping[str, object]) -> tuple[str | None, str]:
-    event = payload.get("event")
-    if event in ("after_specify", "after_clarify", "after_plan", "after_tasks"):
-        return "Draft", ""
-    if event == "after_analyze":
-        mode = payload.get("analysis_mode")
-        if mode == "graduate-intermediate":
-            critical = _finding_count(payload, "critical")
-            high = _finding_count(payload, "high")
-            if critical or high:
-                return "Draft", ""
-            return None, "A clean intermediate Graduate analysis does not promote the spec."
-        if mode != "standalone":
-            return None, "No verified analysis mode."
-        if _finding_count(payload, "critical"):
-            return "Draft", ""
-        if b" " in _task_entries(feature):
-            return "Ready", ""
-        return None, "No unchecked tasks remain."
-    if event == "graduate-finalization":
-        readiness = payload.get("readiness")
-        if readiness in ("not ready (findings)", "not ready (clarification)"):
-            return "Draft", ""
-        if readiness != "ready":
-            return None, "No verified final Graduate readiness."
-        if b" " in _task_entries(feature):
-            return "Ready", ""
-        return None, "No unchecked tasks remain."
-    if event == "after_implement":
-        entries, verified = _task_inventory(feature)
-        if verified and entries and b" " not in entries:
-            return "Completed", ""
-        if not verified:
-            return None, "The task inventory is not verifiable."
-        return None, "Implementation did not verify at least one task and zero unchecked tasks."
-    if event == "after_converge":
-        if payload.get("tasks_appended") is True:
-            return "Ready", ""
-        return None, "Convergence did not confirm that tasks were appended."
-    return None, "No verified lifecycle event."
-
-
-def _apply_dependency_gate(
-    root: Path, feature: Path, requested: str, current_status: str | None
-) -> tuple[str | None, str, Callable[[], None] | None]:
+def publish_analysis(root: Path, feature: Path, attempt: object, receipt: object) -> dict:
     try:
-        scope = discover_specs(root)
+        active_id = _attempt_id(attempt)
+        if (not isinstance(receipt, dict) or receipt.get("attempt_id") != active_id
+                or receipt.get("operation") != "analyze" or receipt.get("feature_key") != _feature_key(feature)):
+            raise ValueError("No matching Analyze receipt for this attempt and feature.")
+        counts = {key: _finding_count(receipt, key) for key in ("critical", "high")}
+        consumed = receipt.get("consumed_inputs")
+        path = _record_path(root, feature, "analyze")
+
+        def verify() -> None:
+            snapshot = _analyze_snapshot(root, feature)
+            if snapshot.issues or consumed != snapshot.fingerprints:
+                raise ValueError("Current Analyze inputs could not be verified against the receipt."
+                                 + (" " + "; ".join(snapshot.issues) if snapshot.issues else ""))
+            if path != _record_path(root, feature, "analyze"):
+                raise ValueError("Analyze record path changed during publication.")
+
+        verify()
+        previous = _read_file(path, root, optional=True)
+        record = {"version": BASELINE_VERSION, "feature": portable_identity(feature.relative_to(root)),
+                  "operation": "analyze", "inputs": consumed, **counts}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        updated = (json.dumps(record, sort_keys=True) + "\n").encode("ascii")
+        if updated != previous:
+            error = _replace_bytes(path, previous, updated, verify)
+            if error is not None:
+                return error
     except (OSError, RuntimeError, ValueError) as error:
-        return None, f"Cannot verify project dependencies: {error}", None
-    identity = portable_identity(feature.relative_to(root))
-    entry = scope.specs.get(identity)
-    if entry is None:
-        return None, "The feature is not uniquely indexed in the initialized project.", None
-    reasons, uncertain = _dependency_reasons(scope, identity)
-    definite = [reason for reason in reasons if reason["code"] not in {
-        "invalid_dependency_declaration", "dependency_unverified"
-    }]
-    def verify() -> None:
-        for indexed in scope.specs.values():
-            if _existing_bytes(indexed.path) != indexed.content:
-                raise ValueError("A spec changed while dependency readiness was being applied.")
+        return _skipped(f"No Analyze record written: {error}")
+    return {"status": "recorded", "message": "Verified Analyze record is available."}
 
-    if definite:
-        if current_status == "Ready":
-            requested = "Draft"
-            diagnostic = "A required dependency is invalid: " + ", ".join(
-                f'{item["code"]} ({item.get("dependency", identity)})' for item in definite
-            )
+
+def complete_command(root: Path, payload: Mapping[str, object]) -> dict:
+    if set(payload) - {"feature_dir", "outcome", "operation", "attempt_id", "receipt"}:
+        raise ValueError("Unexpected command completion fields.")
+    if payload.get("outcome") not in ("completed", "failed"):
+        raise ValueError("Completion requires a verified completed or failed command.")
+    feature = _feature(payload.get("feature_dir"))
+    _within(feature, root)
+    evidence = None
+    if payload["outcome"] == "completed" and payload.get("operation") is not None:
+        operation = _evidence_operation(payload["operation"])
+        if operation == "analyze":
+            evidence = publish_analysis(root, feature, payload.get("attempt_id"), payload.get("receipt"))
         else:
-            return None, "Ready is blocked by required dependencies: " + ", ".join(
-                f'{item["code"]} ({item.get("dependency", identity)})' for item in definite
-            ), None
-    elif uncertain:
-        return None, "Dependency readiness is inconclusive; Status is unchanged.", None
-    else:
-        return requested, "", verify
-
-    return requested, diagnostic, verify
-
-
-def apply_lifecycle(root: Path, payload: Mapping[str, object]) -> dict:
-    if payload.get("outcome") != "completed":
-        return _skipped("The preceding command did not verifiably complete; Status is unchanged.")
-    event = payload.get("event")
-    graduate_phase = os.environ.get("FACTORY_GRADUATE_PHASE")
-    if graduate_phase is not None:
-        if event == "graduate-finalization":
-            return _skipped("Graduate finalization cannot run inside a workflow phase. Status is unchanged.")
-        if (event == "after_analyze" or graduate_phase == "analyze") and (
-            graduate_phase != "analyze"
-            or event != "after_analyze"
-            or payload.get("analysis_mode") != "graduate-intermediate"
-        ):
-            return _skipped("Graduate Analyze requires the intermediate Analyze hook. Status is unchanged.")
-    try:
-        feature = _feature(payload.get("feature_dir"))
-        target, diagnostic = _lifecycle_target(feature, payload)
-        if target is None:
-            return _skipped(f"{diagnostic} Status is unchanged.")
-        verify = None
-        status_path = feature / "spec.md"
-        status_content = status_path.read_bytes()
-        if target == "Ready":
-            current_value, _ = _status_value(status_content)
-            current_status = current_value and status_content[current_value].decode("ascii", errors="ignore")
-            target, gate_diagnostic, verify = _apply_dependency_gate(
-                root.resolve(), feature, target, current_status
-            )
-            if target is None:
-                return _skipped(f"{gate_diagnostic} Status is unchanged.")
-            if gate_diagnostic:
-                diagnostic = gate_diagnostic
-        if verify is not None:
-            result = _guarded_status(status_path, status_content, target, verify)
-        else:
-            result = update_status(_within(status_path, feature), target)
-    except (OSError, RuntimeError, ValueError) as error:
-        return _skipped(f"{error} Status is unchanged.")
-    if event in ("after_plan", "after_tasks"):
-        operation = "plan" if event == "after_plan" else "tasks"
-        result["evidence"] = publish_baseline(
-            root, feature, operation, payload.get("attempt_id"), payload.get("receipt")
-        )
+            evidence = publish_baseline(root, feature, operation, payload.get("attempt_id"), payload.get("receipt"))
+    result = {"status": "ok", "specs": evaluate_status(root, {"feature_dir": str(feature)})}
+    if evidence is not None:
+        result["evidence"] = evidence
     return result
 
 
@@ -1585,16 +1806,16 @@ def _run_mode(mode: str, root: Path, payload: Mapping[str, object]) -> dict:
         return measure_inputs(root, payload)
     if mode == "measure":
         return measure_output(payload)
-    if mode == "validate-targets":
-        return {"status": "ok", "specs": _validate_targets(root, payload)}
-    if mode == "lifecycle":
-        return apply_lifecycle(root, payload)
+    if mode == "evaluate":
+        return {"status": "ok", "specs": evaluate_status(root, payload)}
+    if mode == "complete":
+        return complete_command(root, payload)
     raise ValueError(f"Unknown status helper mode: {mode}")
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("begin", "read", "measure", "lifecycle", "validate-targets"))
+    parser.add_argument("mode", choices=("begin", "read", "measure", "evaluate", "complete"))
     args = parser.parse_args(argv)
 
     try:

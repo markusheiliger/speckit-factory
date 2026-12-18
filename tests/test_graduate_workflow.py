@@ -370,7 +370,7 @@ class InstallationTests(unittest.TestCase):
             expected_hooks = {
                 "before_specify": "speckit.factory.timestamp",
                 **dict.fromkeys(
-                    ("before_plan", "before_tasks", "after_specify", "after_clarify", "after_plan",
+                    ("before_plan", "before_tasks", "before_analyze", "after_specify", "after_clarify", "after_plan",
                      "after_tasks", "after_analyze", "after_implement", "after_converge"),
                     "speckit.factory.status",
                 ),

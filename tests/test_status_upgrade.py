@@ -99,10 +99,14 @@ class UpgradePreflightTests(unittest.TestCase):
         upgrade._verify_hooks(self.root)
 
         data = yaml.safe_load(config.read_text(encoding="utf-8"))
-        data["hooks"]["after_plan"][0]["command"] = "speckit.factory.other"
-        config.write_text(yaml.safe_dump(data), encoding="utf-8")
-        with self.assertRaises(upgrade.UpgradeError):
-            upgrade._verify_hooks(self.root)
+        for event in ("after_plan", "before_analyze"):
+            with self.subTest(event=event):
+                broken = {**data, "hooks": {
+                    **data["hooks"], event: [{**data["hooks"][event][0], "command": "speckit.factory.other"}],
+                }}
+                config.write_text(yaml.safe_dump(broken), encoding="utf-8")
+                with self.assertRaisesRegex(upgrade.UpgradeError, event):
+                    upgrade._verify_hooks(self.root)
 
     def test_preflight_yaml_subset_does_not_import_pyyaml(self):
         self.write_hooks()

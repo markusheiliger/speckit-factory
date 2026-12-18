@@ -40,9 +40,11 @@ release upgrade. Before removing it:
    ```
 
 Verify the `factory` ID, all four generated skills, Graduate's and Prepare's bundled workflows, the
-`before_specify` hook for `speckit.factory.timestamp`, and all nine Status hooks. Confirm no
-old Factory entries, duplicate hooks or changes to unrelated content. A native add can skip a
-skill and still report success; if any output is missing, stop and investigate before retrying.
+`before_specify` hook for `speckit.factory.timestamp`, and all ten Status hooks: the seven
+after-hooks and the Plan, Tasks, and Analyze pre-hooks (`before_plan`, `before_tasks`, and
+`before_analyze`). Confirm no old Factory entries, duplicate hooks or changes to unrelated content.
+A native add can skip a skill and still report success; if any output is missing, stop and
+investigate before retrying.
 
 Update saved references; the old names are not aliases:
 
@@ -102,23 +104,20 @@ Captured phase output and answers persist in local run state under `.specify/wor
 The Factory extension maintains the existing `**Status**` field in each feature's `spec.md`.
 Install the published Factory package using the [repository installation guide](https://github.com/markusheiliger/speckit-factory#install-in-a-spec-kit-project), or use the development install above; verify the `factory` extension and its registered commands and hooks with `specify extension list --json`. The same extension provides status lifecycle behavior in consumer projects; it is not a separate preset and does not modify Spec Kit core.
 
-| Successful event | Status decision |
-|---|---|
-| Specify, Clarify, Plan, or Tasks | Draft |
-| Standalone Analyze: no critical findings and `tasks.md` has open tasks | Ready |
-| Analyze inside Graduate: high or critical findings | Draft; clean intermediate analysis does not promote |
-| Graduate final result: ready with open tasks | Ready, after the workflow completes |
-| Graduate final result: not ready | Draft |
-| Implement: every task is checked | Completed |
-| Converge: report confirms tasks were appended | Ready |
+Status, native completion hooks, Converge, and Graduate finalization use the same evaluator.
+A nonempty, fully checked task list takes precedence and yields Completed. A recorded Ready
+or Completed spec with both checked and unchecked tasks is Ready without rechecking
+pre-implementation evidence. Otherwise, Ready requires current Plan, Tasks, and clean Analyze
+evidence, unchecked tasks, verified prerequisites, and no unresolved clarification markers.
+Definite failures, including missing evidence in this readiness pass, yield Draft; evidence
+that cannot be verified makes the decision inconclusive unless a definite failure also exists.
 
-All seven lifecycle hooks and Graduate finalization use `/speckit-factory-status`.
-[Spec Kit v1.4.8 surfaces hooks for the agent to execute](https://github.com/github/spec-kit/blob/v1.4.8/docs/extensions/api.md#L743-L755);
-Factory gets the outcome from that agent's current context. The hook reports `updated`,
-`already_matching`, or `skipped` with a reason. If an agent omits a mandatory hook, Status can
-remain stale even when the native command succeeds. Verify the hook result rather than assuming
-the field advanced. Graduate applies its final status only after the completed workflow; its
-captured native command responses must remain single JSON objects.
+[Spec Kit v1.4.8 surfaces hooks for the agent to execute](https://github.com/github/spec-kit/blob/v1.4.8/docs/extensions/api.md#L743-L755).
+An early exit can occur [before the after-hook](https://github.com/github/spec-kit/blob/v1.4.8/templates/commands/analyze.md#L65-L74);
+it is not a `finally` handler. Factory evaluates failures reported by the native command or
+observed by the Graduate launcher without publishing evidence or replacing the original failure.
+Unmanaged exits that Factory cannot observe are not covered. Converge only evaluates; it records
+no evidence. Graduate's captured phase result excludes evidence and Status diagnostics.
 
 ### Check and correct a spec's Status
 
@@ -133,13 +132,14 @@ The command returns one result per distinct target in the order requested:
 
 | Result | Meaning |
 |---|---|
-| `unchanged` | Ready was verified, or the spec is already Draft or Completed. |
-| `corrected` | A confirmed blocker caused Factory to change Ready to Draft. The result explains why. |
+| `unchanged` | The recorded Status matches the verdict. |
+| `corrected` | Factory confirmed a write in either direction and reports the previous and resulting Status. |
 | `inconclusive` | Factory could not verify the target, its readiness, or the write. Fix the reported problem before retrying. |
 
-Only the designated Status value in a targeted `spec.md` can change. Factory can check
-unnamed prerequisites and report their blockers on a named dependent without changing
-those prerequisites. It does not publish evidence, analyze or regenerate artifacts,
+Only the designated Status value in an evaluated `spec.md` can change. Factory checks unnamed
+prerequisites without writing them and re-evaluates transitive dependents of confirmed changes.
+Corrected unnamed dependents are reported separately. A failed write does not undo a confirmed
+correction to another spec. Direct Status does not publish evidence, analyze or regenerate artifacts,
 prompt, or perform Git or remote operations.
 
 **Migration from the former Status modes:** Remove the public `revalidate` argument
@@ -147,7 +147,7 @@ and name the specs you intend to check; there is no implicit all-spec scan. Bare
 now validates and can correct the selected feature, not produce a read-only freshness
 report. The former direct `status.py revalidate` runner and its versioned JSON and exit
 codes are no longer supported. Use the Spec Kit command; there is no replacement public
-runner or machine-readable contract. Evidence recording and lifecycle updates still run
+runner or machine-readable contract. Evidence recording and Status evaluation still run
 in their normal hook and internal workflow contexts.
 
 ### Portable readiness evidence
@@ -158,7 +158,8 @@ the project so fresh checkouts can reuse them. The Plan and Tasks pre-hooks stil
 to the measured inputs and the confirmed final save of the measured text. A save that differs
 only in CRLF/LF line endings still matches; any other difference publishes no evidence. A
 status-only edit does not affect artifact freshness, but a substantive edit can invalidate
-verified evidence. Existing v1 records are retained and are converted only by the supported
+verified evidence. Analyze records its measured spec, plan, and tasks fingerprints and verified
+critical and high finding counts. Existing v1 records are retained and are converted only by the supported
 Factory upgrade when their original checkout binding and complete evidence can be verified.
 The upgrade result lists each v1 record it finds as `migrated`, `already_migrated`,
 `unverifiable` or `error`, and counts v1 record groups bound to another checkout as unbound. Absent, malformed,
@@ -167,18 +168,21 @@ until a normal Plan or Tasks run records new evidence. Do not commit the legacy,
 `.specify/factory/freshness/` directory. When a record is not converted, the upgrade prints on
 stderr whether to rerun it in the original checkout or rerun `/speckit-plan` or `/speckit-tasks`.
 
-Optional spec dependencies use an exact project-relative directory ID in the header:
+Replace former JSON dependency arrays with a Markdown bullet list in the spec header.
+Link targets are relative to the declaring spec folder and point to a feature folder or its `spec.md`:
 
 ```markdown
-**Depends on**: ["specs/008-prepare-workflows"]
+**Depends on**:
+
+- [Prepare workflows](../008-prepare-workflows/spec.md)
 ```
 
 Configure extra roots in the version-controlled
 `.specify/factory/spec-locations.json`, for example
 `{"additional_roots":["product/features"]}`. Missing, ambiguous, cyclic, Draft or otherwise
-unverified dependencies block Ready consistently across Analyze, Graduate finalization,
-Converge and targeted Status validation. A definite violation can demote the affected Ready spec;
-inconclusive evidence leaves its recorded Status unchanged.
+unverified dependencies block readiness when the dependency rules run. A malformed declaration
+is diagnosed only in the readiness pass, not when task completion or implementation progress
+already determines the verdict.
 
 The four former skills (`/speckit-factory-status-draft`, `/speckit-factory-status-analyze`,
 `/speckit-factory-status-implement`, and `/speckit-factory-status-converge`) are removed without

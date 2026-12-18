@@ -10,6 +10,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from graduate_harness import require_speckit
+
 
 ROOT = Path(__file__).resolve().parents[1]
 STATUS_SCRIPT = ROOT / "src" / "factory" / "scripts" / "status.py"
@@ -32,13 +34,14 @@ class InstalledStatusConsumerTests(unittest.TestCase):
         )
         (self.feature / "tasks.md").write_bytes(b"# Tasks\n- [ ] Work\n")
 
-    def record(self, operation, output):
+    def record(self, operation, output, feature=None, *, through_completion=False):
+        feature = feature or self.feature
         attempt = status.begin_attempt({"operation": operation})
         inputs = status.measure_inputs(
-            self.root, {**attempt, "feature_dir": str(self.feature)}
+            self.root, {**attempt, "feature_dir": str(feature)}
         )
         measured = status.measure_output({
-            **attempt, "feature_dir": str(self.feature),
+            **attempt, "feature_dir": str(feature),
             "feature_key": inputs["feature_key"], "content": output,
         })
         destination = Path(measured["output_path"])
@@ -54,12 +57,13 @@ class InstalledStatusConsumerTests(unittest.TestCase):
                 "output_sha256": measured["expected_output_sha256"],
             },
         }
-        self.assertEqual(
-            status.publish_baseline(
-                self.root, self.feature, operation, attempt["attempt_id"], receipt
-            )["status"],
-            "recorded",
-        )
+        if through_completion:
+            return self.run_helper(self.root, "complete", {
+                "attempt_id": attempt["attempt_id"], "operation": operation,
+                "feature_dir": str(feature), "outcome": "completed", "receipt": receipt,
+            })
+        published = status.publish_baseline(self.root, feature, operation, attempt["attempt_id"], receipt)
+        self.assertEqual(published["status"], "recorded")
 
     def install_status_helper(self, project):
         installation = project / ".specify" / "extensions" / "factory" / "scripts"
@@ -69,7 +73,7 @@ class InstalledStatusConsumerTests(unittest.TestCase):
 
     def run_selected(self, project, script, feature):
         return subprocess.run(
-            [sys.executable, str(script), "validate-targets"],
+            [sys.executable, str(script), "evaluate"],
             cwd=project, input=json.dumps({"feature_dir": str(feature)}),
             capture_output=True, text=True, check=False,
         )
@@ -78,6 +82,7 @@ class InstalledStatusConsumerTests(unittest.TestCase):
         self.record("plan", "# Plan\n")
         self.record("tasks", "# Tasks\n- [ ] Work\n")
         installed_script = self.install_status_helper(self.root)
+        self.assertEqual(self.complete_analysis(self.root, self.feature)["evidence"]["status"], "recorded")
         original = self.run_selected(self.root, installed_script, self.feature)
         self.assertEqual(original.returncode, 0, original.stderr)
 
@@ -95,10 +100,200 @@ class InstalledStatusConsumerTests(unittest.TestCase):
         result = json.loads(completed.stdout)
         self.assertEqual(result, json.loads(original.stdout))
         self.assertEqual(result["status"], "ok")
-        self.assertEqual(result["specs"], [{
-            "feature": "specs/001-ready", "outcome": "unchanged", "reasons": [],
-            "diagnostics": [],
-        }])
+        item, = result["specs"]
+        self.assertEqual((item["feature"], item["outcome"], item["status"]),
+                         ("specs/001-ready", "unchanged", "Ready"))
+
+    def run_helper(self, project, mode, payload):
+        script = project / ".specify" / "extensions" / "factory" / "scripts" / "status.py"
+        result = subprocess.run([sys.executable, str(script), mode], cwd=project, check=False,
+                                input=json.dumps(payload), text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return json.loads(result.stdout)
+
+    def complete_analysis(self, project, feature):
+        started = self.run_helper(project, "begin", {"operation": "analyze"})
+        payload = {"operation": "analyze", "feature_dir": str(feature), "attempt_id": started["attempt_id"]}
+        measured = self.run_helper(project, "read", payload)
+        return self.run_helper(project, "complete", {
+            **payload, "outcome": "completed", "receipt": {**measured, "critical": 0, "high": 0},
+        })
+
+    def test_installed_native_completions_and_graduate_finalization_match_public_status(self):
+        helper = self.install_status_helper(self.root)
+        spec = self.feature / "spec.md"
+        quickstart = self.feature / "quickstart.md"
+        initial = spec.read_bytes()
+        payload = {"feature_dir": str(self.feature), "outcome": "completed"}
+        cases = (
+            ("after_specify", None), ("after_clarify", None), ("after_plan", "plan"),
+            ("after_tasks", "tasks"), ("after_analyze", "analyze"), ("after_implement", None),
+            ("after_converge", None), ("graduate-finalization", None),
+        )
+        for context, operation in cases:
+            with self.subTest(context=context):
+                quickstart.unlink(missing_ok=True)
+                spec.write_bytes(initial)
+                self.record("plan", "# Plan\n")
+                self.record("tasks", "- [ ] Work\n")
+                self.complete_analysis(self.root, self.feature)
+                # All contexts have a definite readiness failure even when they publish fresh evidence.
+                quickstart.write_bytes(b"[NEEDS CLARIFICATION: open]\n")
+                records = status._record_path(self.root, self.feature, "analyze").parent
+
+                def evidence():
+                    return {path.name: path.read_bytes() for path in records.iterdir()}
+
+                before = evidence()
+                if operation == "analyze":
+                    completed = self.complete_analysis(self.root, self.feature)
+                elif operation in {"plan", "tasks"}:
+                    completed = self.record(operation, "- [ ] Updated\n", through_completion=True)
+                else:
+                    completed = self.run_helper(self.root, "complete", payload)
+                after = evidence()
+                if operation:
+                    self.assertEqual(completed["evidence"]["status"], "recorded")
+                else:
+                    self.assertNotIn("evidence", completed)
+                    self.assertEqual(after, before)
+
+                spec.write_bytes(initial)
+                direct = json.loads(self.run_selected(self.root, helper, self.feature).stdout)
+                self.assertEqual(completed["specs"], direct["specs"])
+                self.assertEqual((direct["specs"][0]["outcome"], direct["specs"][0]["status"]),
+                                 ("corrected", "Draft"))
+                self.assertEqual(evidence(), after)
+
+    def test_completion_and_direct_status_agree_on_failed_run_without_evidence_writes(self):
+        self.record("plan", "# Plan\n")
+        self.record("tasks", "# Tasks\n- [ ] Work\n")
+        installed_script = self.install_status_helper(self.root)
+        self.complete_analysis(self.root, self.feature)
+        record = status._record_path(self.root, self.feature, "analyze")
+        original = record.read_bytes()
+        (self.feature / "tasks.md").write_bytes(b"- [ ] Changed\n")
+        feature_payload = {"feature_dir": str(self.feature)}
+        failed = self.run_helper(self.root, "complete", {**feature_payload, "outcome": "failed"})
+        self.assertNotIn("evidence", failed)
+        self.assertEqual(failed["specs"][0]["status"], "Draft")
+        direct = json.loads(self.run_selected(self.root, installed_script, self.feature).stdout)
+        self.assertEqual(direct["specs"][0]["status"], "Draft")
+        self.assertEqual(failed["specs"][0]["reasons"], direct["specs"][0]["reasons"])
+        self.assertEqual(record.read_bytes(), original)
+
+    def test_installed_evaluator_promotes_then_rechecks_and_corrects_dependents(self):
+        helper = self.install_status_helper(self.root)
+        path = self.feature / "spec.md"
+        path.write_bytes(b"# Consumer\n\n**Status**: Draft\n\n## Requirements\n")
+        self.record("plan", "# Plan\n")
+        self.record("tasks", "- [ ] Work\n")
+        self.complete_analysis(self.root, self.feature)
+        dependent = self.root / "specs" / "002-dependent"
+        dependent.mkdir()
+        (dependent / "spec.md").write_bytes(
+            b"# Dependent\n\n**Status**: Ready\n**Depends on**:\n- [Base](../001-ready/spec.md)\n"
+        )
+        (dependent / "plan.md").write_bytes(b"# Plan\n")
+        (dependent / "tasks.md").write_bytes(b"- [ ] Work\n")
+        base = self.feature
+        self.record("plan", "# Plan\n", dependent)
+        self.record("tasks", "- [ ] Work\n", dependent)
+        self.complete_analysis(self.root, dependent)
+        promoted = self.run_selected(self.root, helper, base)
+        self.assertEqual(json.loads(promoted.stdout)["specs"][0]["status"], "Ready")
+        before = (path.read_bytes(), path.stat().st_mtime_ns)
+        repeated = self.run_selected(self.root, helper, base)
+        self.assertEqual(json.loads(repeated.stdout)["specs"][0]["outcome"], "unchanged")
+        self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), before)
+        (base / "tasks.md").write_bytes(b"- [ ] Changed\n")
+        demoted = self.run_selected(self.root, helper, base)
+        self.assertEqual([(item["role"], item["status"]) for item in json.loads(demoted.stdout)["specs"]],
+                         [("target", "Draft"), ("dependent", "Draft")])
+
+    def test_installed_completion_after_converge_does_not_publish_evidence(self):
+        helper = self.install_status_helper(self.root)
+        (self.feature / "spec.md").write_bytes(b"# Consumer\n\n**Status**: Completed\n")
+        (self.feature / "tasks.md").write_bytes(b"- [x] Done\n- [ ] Appended\n")
+        completed = self.run_helper(self.root, "complete", {
+            "feature_dir": str(self.feature), "outcome": "completed",
+        })
+        self.assertNotIn("evidence", completed)
+        self.assertFalse((self.root / ".specify" / "factory").exists())
+        direct = self.run_selected(self.root, helper, self.feature)
+        after = json.loads(direct.stdout)["specs"][0]
+        self.assertEqual((after["outcome"], after["status"]), ("unchanged", "Ready"))
+        self.assertEqual(after["reasons"], completed["specs"][0]["reasons"])
+
+    def test_installed_graduate_captures_success_and_evaluates_managed_failure(self):
+        executable = require_speckit(self)
+        package = ROOT / "src" / "factory"
+        for args in (
+            ["init", "--here", "--integration", "copilot", "--integration-options=--skills",
+             "--script", "ps" if os.name == "nt" else "sh", "--force", "--non-interactive",
+             "--ignore-agent-tools"],
+            ["extension", "add", "--dev", str(package)],
+        ):
+            result = subprocess.run([executable, *args], cwd=self.root, input="", text=True,
+                                    capture_output=True, check=False, encoding="utf-8", timeout=120)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.record("plan", "# Plan\n")
+        self.record("tasks", "# Tasks\n- [ ] Work\n")
+        launcher = self.root / ".github" / "skills" / "speckit-factory-graduate" / "workflows" / "phase.py"
+        self.assertTrue(launcher.is_file())
+        payload = {"operation": "analyze", "feature_dir": str(self.feature)}
+        started = self.run_helper(self.root, "begin", payload)
+        payload["attempt_id"] = started["attempt_id"]
+        receipt = self.run_helper(self.root, "read", payload)
+        completion = {**payload, "outcome": "completed", "receipt": {**receipt, "critical": 0, "high": 0}}
+        terminal = {"phase": "analyze", "outcome": "complete", "critical": 0, "high": 0, "route": "none"}
+        harness = """
+import json, os, runpy, subprocess, sys
+from pathlib import Path
+from unittest.mock import patch
+run = subprocess.run
+def native(args, **kwargs):
+    if args[0] == 'stub-copilot':
+        if os.environ['NATIVE_FAIL'] == '1':
+            return run([sys.executable, '-c', 'import sys; sys.exit(7)'], **kwargs)
+        helper = Path('.specify', 'extensions', 'factory', 'scripts', 'status.py')
+        publication = run([sys.executable, str(helper), 'complete'], input=os.environ['NATIVE_RECEIPT'],
+                          capture_output=True, check=True, text=True)
+        assert json.loads(publication.stdout)['evidence']['status'] == 'recorded'
+        events = [
+            {'type': 'assistant.message', 'data': {'content': publication.stdout}},
+            {'type': 'assistant.message', 'data': {'content': os.environ['NATIVE_RESULT']}},
+            {'type': 'result', 'exitCode': 0},
+        ]
+        return subprocess.CompletedProcess(args, 0, '\\n'.join(map(json.dumps, events)).encode(), b'')
+    return run(args, **kwargs)
+with patch('shutil.which', return_value='stub-copilot'), patch('subprocess.run', side_effect=native):
+    sys.exit(runpy.run_path(sys.argv[1])['main']())
+"""
+        def launch(failed):
+            return subprocess.run(
+                [sys.executable, "-c", harness, str(launcher)], cwd=self.root,
+                env={**os.environ, "GRADUATE_PHASE": "analyze", "GRADUATE_ARGS": "Analyze the feature.",
+                     "GRADUATE_FEATURE": "specs/001-ready", "NATIVE_FAIL": str(int(failed)),
+                     "NATIVE_RECEIPT": json.dumps(completion), "NATIVE_RESULT": json.dumps(terminal)},
+                text=True, encoding="utf-8", capture_output=True, check=False, timeout=30,
+            )
+
+        successful = launch(False)
+        self.assertEqual(successful.returncode, 0, successful.stderr)
+        self.assertEqual(json.loads(successful.stdout), terminal)
+        self.assertEqual(successful.stdout.count("\n"), 1)
+        self.assertIn("Verified Analyze record", successful.stderr)
+        record = status._record_path(self.root, self.feature, "analyze")
+        original = record.read_bytes()
+        (self.feature / "tasks.md").write_bytes(b"- [ ] Changed before native failure\n")
+
+        result = launch(True)
+        self.assertEqual(result.returncode, 7, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("returned non-zero exit status 7", result.stderr)
+        self.assertIn(b"**Status**: Draft", (self.feature / "spec.md").read_bytes())
+        self.assertEqual(record.read_bytes(), original)
 
     def test_installed_adapter_distinguishes_draft_from_unverified_status(self):
         script = self.install_status_helper(self.root)
@@ -116,7 +311,7 @@ class InstalledStatusConsumerTests(unittest.TestCase):
         self.assertEqual(unverified.returncode, 0)
         item, = json.loads(unverified.stdout)["specs"]
         self.assertEqual(item["outcome"], "inconclusive")
-        self.assertEqual(item["reasons"], [{"code": "status_unverified"}])
+        self.assertEqual(item["reasons"], [{"rule": "P1", "code": "status_unverified"}])
 
 
 class TargetedStatusAdapterTests(unittest.TestCase):
@@ -165,6 +360,12 @@ class TargetedStatusAdapterTests(unittest.TestCase):
                 self.root, feature, operation, attempt["attempt_id"], receipt
             )
             self.assertEqual(result["status"], "recorded", result)
+        attempt = status.begin_attempt({"operation": "analyze"})
+        receipt = status.measure_inputs(self.root, {**attempt, "feature_dir": str(feature)})
+        result = status.publish_analysis(
+            self.root, feature, attempt["attempt_id"], {**receipt, "critical": 0, "high": 0},
+        )
+        self.assertEqual(result["status"], "recorded", result)
 
     def configure_roots(self, *roots):
         factory = self.root / ".specify" / "factory"
@@ -177,7 +378,7 @@ class TargetedStatusAdapterTests(unittest.TestCase):
         project = project or self.root
         script = project / ".specify" / "extensions" / "factory" / "scripts" / "status.py"
         return subprocess.run(
-            [sys.executable, str(script), "validate-targets"],
+            [sys.executable, str(script), "evaluate"],
             input=json.dumps({"spec_ids": ids}).encode("utf-8"),
             cwd=project, capture_output=True, check=False, env=env,
         )
@@ -247,7 +448,7 @@ class TargetedStatusAdapterTests(unittest.TestCase):
 
         item, = self.parse(completed)["specs"]
         self.assertEqual(item["outcome"], "inconclusive")
-        self.assertEqual(item["reasons"], [{"code": "spec_unreadable"}])
+        self.assertEqual(item["reasons"], [{"rule": "P1", "code": "spec_unreadable"}])
 
     def test_deterministic_result_across_equivalent_checkouts_and_noop_repeat(self):
         self.record_fresh(self.add_spec("001-retained"))
@@ -269,7 +470,7 @@ class TargetedStatusAdapterTests(unittest.TestCase):
             "specs/003-inconclusive": "inconclusive",
         })
         self.assertIn(b"artifact_missing", first.stdout)
-        self.assertIn(b"Depends on JSON array", first.stdout)
+        self.assertIn(b"Depends on list of relative Markdown links", first.stdout)
 
         settled = self.snapshot()
         repeat = self.run_targets(*ids)
@@ -289,10 +490,9 @@ class TargetedStatusAdapterTests(unittest.TestCase):
         completed = self.run_targets("specs/001-retained", env=env)
 
         self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertEqual(self.parse(completed)["specs"], [
-            {"feature": "specs/001-retained", "outcome": "unchanged", "reasons": [],
-             "diagnostics": []}
-        ])
+        item, = self.parse(completed)["specs"]
+        self.assertEqual((item["feature"], item["outcome"], item["status"]),
+                         ("specs/001-retained", "unchanged", "Ready"))
 
     def test_write_failure_is_error_while_independent_demotion_applies_and_retry_recovers(self):
         if os.name != "nt" and os.geteuid() == 0:

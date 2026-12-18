@@ -72,8 +72,8 @@ Graduate has `workflows/graduate.yml` under its skill directory, and Prepare has
 `workflows/prepare.yml`, `workflows/prepare.py` and `github/workflows/speckit-sync.yml` under its
 skill directory. Adding or upgrading the extension does not write `.github/workflows/`; run
 `/speckit-factory-prepare` for that. Confirm `.specify/extensions.yml`
-has the enabled `before_specify` hook for `speckit.factory.timestamp`. All seven lifecycle
-after-hooks and the Plan/Tasks pre-hooks should target `speckit.factory.status`, and the four
+has the enabled `before_specify` hook for `speckit.factory.timestamp`. All seven Status
+after-hooks and the Plan, Tasks, and Analyze pre-hooks should target `speckit.factory.status`, and the four
 retired status skills should no longer be registered. Unrelated skills and user-owned files
 should be unchanged. See [status migration and evidence limits](src/factory/README.md#spec-status-lifecycle).
 

@@ -61,8 +61,9 @@ From the repository root, run with empty, non-interactive standard input:
 specify workflow run "<absolute workflow path>" --input feature=<feature dir> --json
 ```
 
-The result is one JSON object with `run_id`, `status` and, when paused, `gate`. Remember the
-`run_id` and the feature directory. Then handle the status as described below.
+Pass the resolved feature directory from preflight. The result is one JSON object with `run_id`,
+`status` and, when paused, `gate`. Remember the `run_id` and the feature directory. Then handle
+the status as described below.
 
 ## 4. Paused: relay a decision
 
@@ -129,20 +130,17 @@ holds each phase's JSON outcome:
 Also report the `medium` and `low` counts as non-blocking, the feature artifacts produced (`spec.md`,
 `plan.md`, `tasks.md`), and the Analyze `report`.
 
-After the workflow has completed successfully and you have established its final readiness
-outcome, invoke `/speckit-factory-status` with the following explicit context, using the
+After the workflow has completed successfully, invoke `/speckit-factory-status` with
+the following explicit context, using the
 resolved feature directory from preflight:
 
 ```text
 Invocation mode: graduate-finalization
 Command outcome: completed
-Readiness outcome: <ready|not ready (findings)|not ready (clarification)|unknown>
 Resolved feature directory: "<absolute path>"
 ```
 
-Pass `ready` only for the final ready result; use the corresponding not-ready value for successful
-not-ready outcomes, and use `unknown` when the completed run's result cannot be read or parsed. The
-status command reads `tasks.md` itself before setting Ready. Do not invoke finalization
+Keep the workflow readiness report separate from the Status evaluation. Do not invoke finalization
 from an intermediate Analyze step or when the workflow failed or was aborted. Run it after workflow
 completion, outside all captured native command outputs. Each captured native command response
 must remain exactly one valid JSON object; do not append hook prose to or otherwise alter those

@@ -4,12 +4,14 @@ from pathlib import Path
 
 import yaml
 
+from test_status import EvaluationFixture, status
+
 
 ROOT = Path(__file__).resolve().parents[1]
 EXTENSION = ROOT / "src" / "factory"
 MANIFEST_PATH = EXTENSION / "extension.yml"
 STATUS_EVENTS = (
-    "before_plan", "before_tasks", "after_specify", "after_clarify", "after_plan",
+    "before_plan", "before_tasks", "before_analyze", "after_specify", "after_clarify", "after_plan",
     "after_tasks", "after_analyze", "after_implement", "after_converge",
 )
 
@@ -37,10 +39,11 @@ class StatusHookManifestTests(unittest.TestCase):
         self.assertEqual(command["name"], "speckit.factory.status")
         self.assertTrue((EXTENSION / command["file"]).is_file())
 
-    def test_lifecycle_instructions_require_evidence_and_report_skips(self):
+    def test_completion_instructions_bind_evidence_and_preserve_native_failure(self):
         text = (EXTENSION / "commands" / "status.md").read_text(encoding="utf-8").lower()
-        for phrase in ("successful", "ambiguous", "resolved", "spec.md", "skipped", "diagnostic",
-                       "save_confirmation", "before the final ordinary native save", "starts a new attempt"):
+        for phrase in ('"outcome":"failed"', "and no receipt", "preserve the original native failure",
+                       "save_confirmation", "before the final ordinary native save", "starts a new attempt",
+                       "converge, and graduate finalization request evaluation only"):
             self.assertIn(phrase, text)
 
     def test_direct_command_dispatches_targets_and_not_hook_modes(self):
@@ -57,6 +60,32 @@ class StatusHookManifestTests(unittest.TestCase):
         self.assertIn("invoke `/speckit-factory-status`", text)
         self.assertIn("outside all captured native command outputs", text)
         self.assertIn("exactly one valid JSON object", text)
+
+
+class HookEvaluationTests(EvaluationFixture):
+    def test_completed_and_failed_hook_contexts_share_the_direct_verdict_on_stale_tasks(self):
+        feature = self.feature(state="Ready")
+        spec = feature / "spec.md"
+        initial = spec.read_bytes()
+        self.evidence(feature)
+        records = status._record_path(self.root, feature, "analyze").parent
+        evidence = {path: path.read_bytes() for path in records.iterdir()}
+        (feature / "tasks.md").write_text("- [ ] Changed\n", encoding="utf-8")
+        results = []
+        for outcome in ("direct", "completed", "failed"):
+            spec.write_bytes(initial)
+            if outcome == "direct":
+                result, = self.evaluate(feature)
+            else:
+                complete = status.complete_command(self.root, {
+                    "feature_dir": str(feature), "outcome": outcome,
+                })
+                self.assertNotIn("evidence", complete)
+                result, = complete["specs"]
+            self.assertEqual({path: path.read_bytes() for path in records.iterdir()}, evidence)
+            self.assertEqual((result["outcome"], result["status"]), ("corrected", "Draft"))
+            results.append(result)
+        self.assertEqual(results, [results[0]] * 3)
 
 
 if __name__ == "__main__":

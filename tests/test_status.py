@@ -19,6 +19,358 @@ status = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(status)
 
 
+class EvaluationFixture(unittest.TestCase):
+    def setUp(self):
+        project = tempfile.TemporaryDirectory()
+        self.addCleanup(project.cleanup)
+        self.root = Path(project.name).resolve()
+        (self.root / ".specify").mkdir()
+
+    def feature(self, name="example", *, state="Draft", tasks="- [ ] Task\n", dependencies=()):
+        folder = self.root / "specs" / name
+        folder.mkdir(parents=True)
+        header = f"# Feature\n\n**Status**: {state}\n"
+        if dependencies:
+            header += "\n**Depends on**:\n\n" + "".join(
+                f"- [{item}](../{item}/spec.md)\n" for item in dependencies
+            )
+        (folder / "spec.md").write_text(header, encoding="utf-8")
+        (folder / "plan.md").write_text("# Plan\n", encoding="utf-8")
+        (folder / "tasks.md").write_text(tasks, encoding="utf-8")
+        return folder
+
+    def evidence(self, feature, *, critical=0, high=0):
+        for operation in ("plan", "tasks"):
+            path = status._record_path(self.root, feature, operation)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({
+                "version": status.BASELINE_VERSION, "feature": feature.relative_to(self.root).as_posix(),
+                "artifact": f"{operation}.md",
+                "inputs": status._snapshot(self.root, feature, operation).fingerprints,
+                "output_sha256": status._fingerprint((feature / f"{operation}.md").read_bytes()),
+            }), encoding="utf-8")
+        path = status._record_path(self.root, feature, "analyze")
+        path.write_text(json.dumps({
+            "version": status.BASELINE_VERSION, "feature": feature.relative_to(self.root).as_posix(),
+            "operation": "analyze", "critical": critical, "high": high,
+            "inputs": {name: status._fingerprint((feature / name).read_bytes(), spec=name == "spec.md")
+                       for name in ("spec.md", "plan.md", "tasks.md")},
+        }), encoding="utf-8")
+
+    def evaluate(self, *features):
+        return status.evaluate_status(self.root, {
+            "spec_ids": [feature.relative_to(self.root).as_posix() for feature in features],
+        })
+
+
+class UnifiedEvaluationTests(EvaluationFixture):
+    def test_unnamed_dependent_reports_blocked_writes_without_hiding_prerequisite_correction(self):
+        replace_bytes = status._replace_bytes
+        replace_file = status.os.replace
+        for failure, code in (("drift", "readiness_inputs_changed"), ("readback", "status_write_failed")):
+            with self.subTest(failure=failure):
+                base = self.feature(f"base-{failure}", state="Ready")
+                other = self.feature(f"other-{failure}", state="Completed", tasks="- [x] Done\n")
+                child = self.feature(f"child-{failure}", state="Ready", dependencies=(base.name, other.name))
+                for feature in (base, child):
+                    self.evidence(feature)
+                (base / "tasks.md").write_bytes(b"- [ ] Changed\n")
+                child_spec = child / "spec.md"
+                initial = child_spec.read_bytes()
+
+                def drift(path, original, updated, verify):
+                    if path == child_spec and failure == "drift":
+                        (child / "tasks.md").write_bytes(b"- [ ] Concurrent change\n")
+                    return replace_bytes(path, original, updated, verify)
+
+                def confirm(source, destination):
+                    if destination != child_spec or failure != "readback":
+                        replace_file(source, destination)
+
+                with mock.patch.object(status, "_replace_bytes", side_effect=drift), mock.patch.object(
+                    status.os, "replace", side_effect=confirm,
+                ):
+                    confirmed, blocked = self.evaluate(base)
+                self.assertEqual((confirmed["role"], confirmed["outcome"], confirmed["status"]),
+                                 ("target", "corrected", "Draft"))
+                self.assertEqual((blocked["feature"], blocked["role"], blocked["outcome"]),
+                                 (f"specs/{child.name}", "dependent", "inconclusive"))
+                self.assertIsNone(blocked["status"])
+                self.assertIn(code, {reason["code"] for reason in blocked["reasons"]})
+                self.assertEqual(child_spec.read_bytes(), initial)
+
+    def test_dependency_declarations_ignore_commented_examples_and_headings(self):
+        self.feature("base", state="Completed", tasks="- [x] Done\n")
+        for name, header, expected, code in (
+            ("example", "<!--\n**Depends on**:\n- [Example](../missing/spec.md)\n-->\n",
+             "unchanged", "readiness_verified"),
+            ("heading", "<!--\n## Example\n-->\n**Depends on**:\n- [Missing](../missing/spec.md)\n",
+             "corrected", "dependency_missing"),
+            ("list", "**Depends on**:\n<!--\n- [Example](../missing/spec.md)\n-->\n- [Base](../base/spec.md)\n",
+             "unchanged", "readiness_verified"),
+        ):
+            with self.subTest(name=name):
+                feature = self.feature(name, state="Ready")
+                path = feature / "spec.md"
+                path.write_bytes(path.read_bytes() + b"\n" + header.encode("ascii"))
+                self.evidence(feature)
+                result, = self.evaluate(feature)
+                self.assertEqual(result["outcome"], expected)
+                self.assertIn(code, {reason["code"] for reason in result["reasons"]})
+
+    def test_lazy_nested_quotation_does_not_hide_markers_after_the_quote(self):
+        feature = self.feature(state="Ready")
+        document = feature / "research.md"
+        quote = b"- Parent\n\n    > Quoted paragraph\n    [NEEDS CLARIFICATION: quoted continuation]\n"
+        document.write_bytes(quote)
+        self.evidence(feature)
+        result, = self.evaluate(feature)
+        self.assertEqual((result["outcome"], result["status"]), ("unchanged", "Ready"))
+        document.write_bytes(quote + b"## Outside [NEEDS CLARIFICATION: real]\n")
+        result, = self.evaluate(feature)
+        self.assertEqual(result["status"], "Draft")
+        self.assertIn("clarification_marker", {reason["code"] for reason in result["reasons"]})
+        tasks = b"> Quoted paragraph\ncontinuation\n- [x] Actual\n"
+        self.assertEqual(status._inventory_from_bytes(tasks), ([b"x"], True))
+        for prefix in (b"> Heading\n> ===\n", b"> ```\n> Example\n", b"> <!--\n> Example -->\n"):
+            visible, verified = status._visible_lines(prefix + b"[NEEDS CLARIFICATION: outside]\n")
+            self.assertTrue(verified)
+            self.assertEqual(visible, [b"[NEEDS CLARIFICATION: outside]"])
+
+    def test_completion_cannot_rewrite_commented_or_unreadable_spec_metadata(self):
+        examples = (
+            b"# Feature\n\n<!--\n**Status**: Draft\n-->\n",
+            b"# Feature\n\n**Status**: Draft\n\n## Requirements\n\xff\n",
+        )
+        for index, content in enumerate(examples):
+            with self.subTest(index=index):
+                feature = self.feature(f"example-{index}", tasks="- [x] Done\n")
+                path = feature / "spec.md"
+                path.write_bytes(content)
+                result, = self.evaluate(feature)
+                self.assertEqual(result["outcome"], "inconclusive")
+                self.assertEqual(result["reasons"][0]["rule"], "P1")
+                self.assertEqual(path.read_bytes(), content)
+
+    def test_real_status_survives_commented_alternatives_and_headings(self):
+        feature = self.feature(tasks="- [x] Done\n")
+        path = feature / "spec.md"
+        content = b"# Feature\n\n<!--\n## Example\n**Status**: Ready\n-->\n**Status**: Draft\n"
+        path.write_bytes(content)
+        result, = self.evaluate(feature)
+        self.assertEqual(result["status"], "Completed")
+        self.assertEqual(path.read_bytes(), content.replace(b"**Status**: Draft", b"**Status**: Completed"))
+
+    def test_markers_and_tasks_in_nested_list_quotes_are_excluded(self):
+        feature = self.feature(state="Ready")
+        document = feature / "research.md"
+        quoted = "- Parent item\n\n    > [NEEDS CLARIFICATION: quoted example]\n"
+        document.write_text(quoted, encoding="utf-8")
+        self.evidence(feature)
+        self.assertEqual(self.evaluate(feature)[0]["outcome"], "unchanged")
+        document.write_text(quoted + "\n[NEEDS CLARIFICATION: real]\n", encoding="utf-8")
+        corrected, = self.evaluate(feature)
+        self.assertEqual(corrected["status"], "Draft")
+        self.assertIn("clarification_marker", {reason["code"] for reason in corrected["reasons"]})
+        tasks = b"- [x] Actual\n\n    > - [ ] Quoted sample\n"
+        self.assertEqual(status._inventory_from_bytes(tasks), ([b"x"], True))
+
+    def test_percent_encoded_dependency_links_resolve_only_within_scope(self):
+        self.feature("with space", state="Completed", tasks="- [x] Done\n")
+        for name, target, expected, code in (
+            ("allowed", "../with%20space/spec.md", "unchanged", None),
+            ("outside", "%2e%2e/%2e%2e/%2e%2e/outside/spec.md", "inconclusive",
+             "invalid_dependency_declaration"),
+        ):
+            with self.subTest(target=target):
+                feature = self.feature(name, state="Ready")
+                path = feature / "spec.md"
+                path.write_bytes(path.read_bytes() + f"\n**Depends on**:\n- [Base]({target})\n".encode())
+                self.evidence(feature)
+                result, = self.evaluate(feature)
+                self.assertEqual(result["outcome"], expected)
+                if code:
+                    self.assertIn(code, {reason["code"] for reason in result["reasons"]})
+
+    def test_multiple_corrections_do_not_rescan_unrelated_specs(self):
+        first = self.feature("first", tasks="- [x] Done\n")
+        second = self.feature("second", tasks="- [x] Done\n")
+        unrelated = self.feature("unrelated") / "spec.md"
+        reads = []
+        read_bytes = Path.read_bytes
+
+        def capture(path):
+            if path == unrelated:
+                reads.append(path)
+            return read_bytes(path)
+
+        with mock.patch.object(Path, "read_bytes", capture), mock.patch.object(
+            status, "discover_specs", wraps=status.discover_specs,
+        ) as discovery:
+            results = self.evaluate(first, second)
+        self.assertEqual([item["status"] for item in results], ["Completed", "Completed"])
+        discovery.assert_called_once()
+        self.assertEqual(reads, [unrelated])
+
+    def test_scoped_write_guard_detects_new_normalized_alias(self):
+        feature = self.feature("caf\u00e9", tasks="- [x] Done\n")
+        alias = feature.with_name("cafe\u0301")
+        if Path(os.path.normcase(alias)).name == Path(os.path.normcase(feature)).name:
+            self.skipTest("Filesystem does not distinguish Unicode normalization forms.")
+        replace = status._replace_bytes
+
+        def intervene(path, original, updated, verify):
+            try:
+                alias.mkdir()
+            except FileExistsError:
+                self.skipTest("Filesystem does not distinguish Unicode normalization forms.")
+            (alias / "spec.md").write_bytes(original)
+            return replace(path, original, updated, verify)
+
+        with mock.patch.object(status, "_replace_bytes", side_effect=intervene):
+            result, = self.evaluate(feature)
+        self.assertEqual(result["outcome"], "inconclusive")
+        self.assertIn(b"**Status**: Draft", (feature / "spec.md").read_bytes())
+
+    def test_failed_completion_preserves_analysis_record_and_evaluates_stale_tasks(self):
+        feature = self.feature(state="Ready")
+        self.evidence(feature)
+        path = status._record_path(self.root, feature, "analyze")
+        previous = path.read_bytes()
+        (feature / "tasks.md").write_text("- [ ] Changed\n", encoding="utf-8")
+        result = status.complete_command(self.root, {
+            "feature_dir": str(feature), "outcome": "failed", "operation": "analyze",
+        })
+        self.assertNotIn("evidence", result)
+        self.assertEqual(result["specs"][0]["status"], "Draft")
+        self.assertEqual(path.read_bytes(), previous)
+
+    def test_analyze_publishes_only_verified_current_findings(self):
+        feature = self.feature()
+        self.evidence(feature, high=1)
+        attempt = status.begin_attempt({"operation": "analyze"})["attempt_id"]
+        invocation = {"operation": "analyze", "feature_dir": str(feature), "attempt_id": attempt}
+        receipt = status.measure_inputs(self.root, invocation)
+        path = status._record_path(self.root, feature, "analyze")
+        previous = path.read_bytes()
+        for counts in ({"critical": False, "high": 0}, {"critical": 0}, {"critical": 0, "high": -1}):
+            rejected = status.complete_command(self.root, {
+                **invocation, "outcome": "completed", "receipt": {**receipt, **counts},
+            })
+            self.assertEqual(rejected["evidence"]["status"], "skipped")
+            self.assertEqual(path.read_bytes(), previous)
+        result = status.complete_command(self.root, {
+            **invocation, "outcome": "completed", "receipt": {**receipt, "critical": 0, "high": 0},
+        })
+        self.assertEqual(result["evidence"]["status"], "recorded")
+        self.assertEqual(result["specs"][0]["status"], "Ready")
+        self.assertEqual(json.loads(path.read_bytes())["high"], 0)
+
+    def test_later_write_failure_does_not_hide_earlier_correction(self):
+        first = self.feature("first", state="Ready", tasks="- [x] Done\n")
+        second = self.feature("second", state="Ready", tasks="- [x] Done\n")
+        replace = status._replace_bytes
+
+        def intervene(path, original, updated, verify):
+            if path.parent == second:
+                (second / "tasks.md").write_text("- [ ] Reopened\n", encoding="utf-8")
+            return replace(path, original, updated, verify)
+
+        with mock.patch.object(status, "_replace_bytes", side_effect=intervene):
+            confirmed, inconclusive = self.evaluate(first, second)
+        self.assertEqual((confirmed["outcome"], confirmed["status"]), ("corrected", "Completed"))
+        self.assertEqual(inconclusive["outcome"], "inconclusive")
+        self.assertIn(b"Completed", (first / "spec.md").read_bytes())
+        self.assertIn(b"Ready", (second / "spec.md").read_bytes())
+
+    def test_unconfirmed_write_is_not_reported_as_a_correction(self):
+        first = self.feature("first", state="Ready", tasks="- [x] Done\n")
+        second = self.feature("second", state="Ready", tasks="- [x] Done\n")
+        replace = status.os.replace
+
+        def drop_second(source, destination):
+            if destination.parent != second:
+                replace(source, destination)
+
+        with mock.patch.object(status.os, "replace", side_effect=drop_second):
+            confirmed, unconfirmed = self.evaluate(first, second)
+        self.assertEqual((confirmed["outcome"], confirmed["status"]), ("corrected", "Completed"))
+        self.assertEqual(unconfirmed["outcome"], "inconclusive")
+        self.assertIn("status_write_failed", {item["code"] for item in unconfirmed["reasons"]})
+        self.assertIn(b"Ready", (second / "spec.md").read_bytes())
+
+    def test_converge_completion_uses_task_precedence_and_leaves_evidence_unchanged(self):
+        feature = self.feature(state="Completed", tasks="- [x] Done\n")
+        self.evidence(feature)
+        evidence = {path: path.read_bytes() for path in
+                    status._record_path(self.root, feature, "analyze").parent.iterdir()}
+        (feature / "tasks.md").write_text("- [x] Done\n- [ ] Appended\n", encoding="utf-8")
+        result = status.complete_command(self.root, {"feature_dir": str(feature), "outcome": "completed"})
+        self.assertNotIn("evidence", result)
+        self.assertEqual(result["specs"][0]["status"], "Ready")
+        self.assertEqual(result["specs"][0]["reasons"][0]["rule"], "FR-004a")
+        self.assertEqual({path: path.read_bytes() for path in evidence}, evidence)
+
+    def test_malformed_dependency_diagnostic_is_limited_to_readiness_pass(self):
+        cases = (("ready-pass", "- [ ] Open\n", "inconclusive", True),
+                 ("complete", "- [x] Done\n", "corrected", False),
+                 ("ongoing", "- [x] Done\n- [ ] Open\n", "unchanged", False))
+        for name, inventory, outcome, has_r7 in cases:
+            with self.subTest(name=name):
+                feature = self.feature(name, state="Ready", tasks=inventory)
+                path = feature / "spec.md"
+                path.write_bytes(path.read_bytes() + b'\n**Depends on**: ["specs/old"]\n')
+                self.evidence(feature)
+                result, = self.evaluate(feature)
+                self.assertEqual(result["outcome"], outcome)
+                self.assertEqual("R7" in {reason["rule"] for reason in result["reasons"]}, has_r7)
+
+    def test_transitive_corrections_settle_in_either_target_order(self):
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                base = self.feature(f"base-{reverse}")
+                middle = self.feature(f"middle-{reverse}", dependencies=(base.name,))
+                end = self.feature(f"end-{reverse}", dependencies=(middle.name,))
+                for feature in (base, middle, end):
+                    self.evidence(feature)
+                targets = (end, base) if reverse else (base, end)
+                self.assertEqual([item["status"] for item in self.evaluate(*targets)], ["Ready"] * 3)
+                (base / "tasks.md").write_text("- [ ] Changed\n", encoding="utf-8")
+                results = self.evaluate(*targets)
+                self.assertEqual([item["status"] for item in results], ["Draft"] * 3)
+                self.assertEqual([item["role"] for item in results], ["target", "target", "dependent"])
+
+    def test_completion_and_implementation_precede_missing_evidence(self):
+        done = self.feature("done", state="Ready", tasks="- [x] Done\n")
+        ongoing = self.feature("ongoing", state="Completed", tasks="- [x] Done\n- [ ] Open\n")
+        draft = self.feature("draft", state="Ready")
+        results = self.evaluate(done, ongoing, draft)
+        self.assertEqual([result["status"] for result in results], ["Completed", "Ready", "Draft"])
+        self.assertEqual([result["reasons"][0]["rule"] for result in results[:2]], ["P2", "FR-004a"])
+
+    def test_promotion_preserves_evidence_and_immediate_rerun_performs_no_writes(self):
+        feature = self.feature()
+        self.evidence(feature)
+        first, = self.evaluate(feature)
+        self.assertEqual((first["previous"], first["status"]), ("Draft", "Ready"))
+        with mock.patch.object(status, "_replace_bytes") as writer:
+            second, = self.evaluate(feature)
+        writer.assert_not_called()
+        self.assertEqual((second["outcome"], second["status"]), ("unchanged", "Ready"))
+
+    def test_visible_clarification_marker_and_definite_failure_outrank_unverified_rules(self):
+        feature = self.feature(state="Ready")
+        document = feature / "research.md"
+        document.write_text("```\n[NEEDS CLARIFICATION: sample]\n```\n", encoding="utf-8")
+        self.evidence(feature)
+        self.assertEqual(self.evaluate(feature)[0]["outcome"], "unchanged")
+        document.write_text("`[NEEDS CLARIFICATION: real]`\n", encoding="utf-8")
+        (feature / "tasks.md").write_bytes(b"\xff")
+        result, = self.evaluate(feature)
+        self.assertEqual(result["status"], "Draft")
+        self.assertIn("R9", {reason["rule"] for reason in result["reasons"]})
+
+
 class StatusWriterTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -130,22 +482,26 @@ class StatusWriterTests(unittest.TestCase):
         self.assertEqual(self.spec_path.read_bytes(), before)
         self.assertEqual(list(self.root.glob(".spec.md.*.tmp")), [])
 
-    def test_cli_prints_json_and_returns_nonzero_when_status_is_skipped(self):
-        self.write_spec(b"# no status\n")
+    def test_cli_reports_inconclusive_for_a_spec_without_status(self):
+        project = self.root.resolve()
+        (project / ".specify").mkdir()
+        feature = project / "specs" / "example"
+        feature.mkdir(parents=True)
+        path = feature / "spec.md"
+        path.write_bytes(b"# no status\n")
 
         completed = subprocess.run(
-            [sys.executable, str(SCRIPT), "lifecycle"],
+            [sys.executable, str(SCRIPT), "evaluate"],
             cwd=self.root,
-            input=json.dumps({"event": "after_specify", "outcome": "completed",
-                              "feature_dir": str(self.root.resolve())}),
+            input=json.dumps({"feature_dir": str(feature)}),
             capture_output=True,
             text=True,
             check=False,
         )
 
-        self.assertEqual(completed.returncode, 1)
-        self.assertEqual(json.loads(completed.stdout)["status"], "skipped")
-        self.assertEqual(self.spec_path.read_bytes(), b"# no status\n")
+        self.assertEqual(completed.returncode, 0)
+        self.assertEqual(json.loads(completed.stdout)["specs"][0]["outcome"], "inconclusive")
+        self.assertEqual(path.read_bytes(), b"# no status\n")
 
 
 class FreshnessTests(unittest.TestCase):
@@ -316,10 +672,7 @@ class FreshnessTests(unittest.TestCase):
                 self.spec.write_bytes(self.spec.read_bytes().replace(b"**Status**: Draft", b"**Status**: In Review"))
                 self.assertEqual(self.states(), expected)
                 self.spec.write_bytes(self.spec.read_bytes().replace(b"**Status**: In Review", b"**Status**: Draft"))
-                result = status.apply_lifecycle(self.root, {
-                    "event": "after_analyze", "outcome": "completed", "feature_dir": str(self.feature),
-                    "analysis_mode": "standalone", "critical": 0,
-                })
+                result = status.update_status(self.spec, "Ready")
                 self.assertEqual(result["status"], "updated")
                 self.assertEqual(self.states(), expected)
                 self.assertEqual(self.artifacts(), before)
@@ -669,24 +1022,24 @@ class ProjectScopeTests(unittest.TestCase):
     def test_dependency_resolution_distinguishes_missing_ambiguous_cycle_and_completed(self):
         missing = self.add_spec(
             "specs/001-missing", status="Ready",
-            body='**Depends on**: ["specs/099-absent"]\n',
+            body="**Depends on**:\n- [Absent](../099-absent/spec.md)\n",
         )
         ambiguous = self.add_spec(
             "specs/002-ambiguous", status="Ready",
-            body='**Depends on**: ["specs/Feature"]\n',
+            body="**Depends on**:\n- [Feature](../Feature/spec.md)\n",
         )
         first = self.add_spec(
             "specs/003-cycle-a", status="Ready",
-            body='**Depends on**: ["specs/004-cycle-b"]\n',
+            body="**Depends on**:\n- [B](../004-cycle-b/spec.md)\n",
         )
         self.add_spec(
             "specs/004-cycle-b", status="Ready",
-            body='**Depends on**: ["specs/003-cycle-a"]\n',
+            body="**Depends on**:\n- [A](../003-cycle-a/spec.md)\n",
         )
         completed = self.add_spec("specs/005-completed", status="Completed")
         valid = self.add_spec(
             "specs/006-valid", status="Ready",
-            body='**Depends on**: ["specs/005-completed"]\n',
+            body="**Depends on**:\n- [Completed](../005-completed/spec.md)\n",
         )
         scope = status.discover_specs(self.root)
         scope = status.ProjectScope(
@@ -732,9 +1085,12 @@ class RevalidationTests(unittest.TestCase):
     def add_spec(self, name, state="Ready", dependencies=()):
         feature = self.root / "specs" / name
         feature.mkdir(parents=True, exist_ok=True)
-        declared = f'**Depends on**: {json.dumps(list(dependencies))}\n' if dependencies else ""
+        declared = "**Depends on**:\n" + "".join(
+            "- [Prerequisite](" + os.path.relpath(self.root / key / "spec.md", feature).replace(os.sep, "/")
+            + ")\n" for key in dependencies
+        ) if dependencies else ""
         (feature / "spec.md").write_text(
-            f"# {name}\n\n**Status**: {state}\n{declared}\nRequirement.\n", encoding="utf-8"
+            f"# {name}\n\n**Status**: {state}\n{declared}\n## Requirements\n\nRequirement.\n", encoding="utf-8"
         )
         return feature
 
@@ -770,12 +1126,18 @@ class RevalidationTests(unittest.TestCase):
         (feature / "tasks.md").write_text(tasks, encoding="utf-8")
         self.record(feature, "plan", "# Plan\n")
         self.record(feature, "tasks", "# Tasks\n" + tasks)
+        attempt = status.begin_attempt({"operation": "analyze"})
+        receipt = status.measure_inputs(self.root, {**attempt, "feature_dir": str(feature)})
+        result = status.publish_analysis(
+            self.root, feature, attempt["attempt_id"], {**receipt, "critical": 0, "high": 0},
+        )
+        self.assertEqual(result["status"], "recorded", result)
 
     def validate(self, *ids, root=None):
         root = root or self.root
         ids = ids or tuple(sorted(path.parent.relative_to(root).as_posix()
                                   for path in root.rglob("spec.md")))
-        return {"specs": status._validate_targets(root, {"spec_ids": list(ids)})}
+        return {"specs": status.evaluate_status(root, {"spec_ids": list(ids)})}
 
     def test_inventory_ignores_literals_comments_and_quotes_and_flags_unterminated_regions(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -889,7 +1251,7 @@ class RevalidationTests(unittest.TestCase):
         self.assertIn(b"**Status**: Ready", (dependent / "spec.md").read_bytes())
         self.assertIn(b"**Status**: Draft", (independent / "spec.md").read_bytes())
 
-    def test_all_checked_real_tasks_demote_but_example_checkboxes_do_not(self):
+    def test_all_real_tasks_checked_completes_despite_example_checkboxes(self):
         feature = self.add_spec("001-example")
         self.make_fresh(
             feature,
@@ -900,9 +1262,8 @@ class RevalidationTests(unittest.TestCase):
         result = self.validate()
 
         self.assertEqual(result["specs"][0]["outcome"], "corrected")
-        self.assertIn(
-            {"code": "no_unchecked_tasks"}, result["specs"][0]["reasons"]
-        )
+        self.assertEqual(result["specs"][0]["status"], "Completed")
+        self.assertEqual(result["specs"][0]["reasons"], [{"rule": "P2", "code": "tasks_complete"}])
 
     def test_unverified_status_has_an_inconclusive_target_result(self):
         feature = self.add_spec("001-example", state="In Review")
@@ -929,7 +1290,7 @@ class RevalidationTests(unittest.TestCase):
             result = self.validate()
 
         self.assertEqual(result["specs"][0]["outcome"], "inconclusive")
-        self.assertIn("spec_changed", self.codes(result, "specs/001-example"))
+        self.assertIn("readiness_inputs_changed", self.codes(result, "specs/001-example"))
         self.assertIn(b"**Status**: Ready", (feature / "spec.md").read_bytes())
 
     def test_concurrent_freshness_record_change_prevents_guarded_demotion(self):
@@ -948,12 +1309,13 @@ class RevalidationTests(unittest.TestCase):
             result = self.validate()
 
         self.assertEqual(result["specs"][0]["outcome"], "inconclusive")
-        self.assertIn("spec_changed", self.codes(result, "specs/001-example"))
+        self.assertIn("readiness_inputs_changed", self.codes(result, "specs/001-example"))
         self.assertIn(b"**Status**: Ready", (feature / "spec.md").read_bytes())
 
     def test_concurrent_plan_change_prevents_guarded_demotion(self):
         feature = self.add_spec("001-example")
-        self.make_fresh(feature, tasks="- [X] Done\n")
+        self.make_fresh(feature)
+        (feature / "tasks.md").write_text("- [ ] Changed before evaluation\n", encoding="utf-8")
         original_guarded_status = status._guarded_status
 
         def change_plan_before_write(path, content, target, verify=None):
@@ -965,7 +1327,7 @@ class RevalidationTests(unittest.TestCase):
             result = self.validate()
 
         self.assertEqual(result["specs"][0]["outcome"], "inconclusive")
-        self.assertIn("spec_changed", self.codes(result, "specs/001-example"))
+        self.assertIn("readiness_inputs_changed", self.codes(result, "specs/001-example"))
         self.assertIn(b"**Status**: Ready", (feature / "spec.md").read_bytes())
 
     def test_unreadable_case_alias_defers_dependency_demotion(self):
@@ -1135,7 +1497,8 @@ class RevalidationTests(unittest.TestCase):
             "010-unterminated": self.add_spec("010-unterminated"),
         }
         self.add_spec("090-draft", state="Draft")
-        self.add_spec("091-completed", state="Completed")
+        completed = self.add_spec("091-completed", state="Completed")
+        (completed / "tasks.md").write_text("- [x] Done\n", encoding="utf-8")
         malformed = features["005-malformed"] / "spec.md"
         malformed.write_text(malformed.read_text(encoding="utf-8").replace(
             "**Status**: Ready\n", "**Status**: Ready\n**Depends on**: specs/090-draft\n"
@@ -1143,7 +1506,8 @@ class RevalidationTests(unittest.TestCase):
         custom = self.root / "product" / "features" / "custom"
         custom.mkdir(parents=True)
         (custom / "spec.md").write_text(
-            '# custom\n\n**Status**: Ready\n**Depends on**: ["specs/004-completed"]\n\nRequirement.\n',
+            "# custom\n\n**Status**: Ready\n**Depends on**:\n"
+            "- [Completed](../../../specs/004-completed/spec.md)\n\n## Requirements\n",
             encoding="utf-8",
         )
         self.configure_roots("product/features")
@@ -1179,7 +1543,8 @@ class RevalidationTests(unittest.TestCase):
             ("specs/010-unterminated", "tasks_unverified"),
         ):
             self.assertIn(code, self.codes(result, feature), feature)
-        self.assertEqual(self.codes(result, "specs/010-unterminated"), {"tasks_unverified"})
+        self.assertEqual(self.codes(result, "specs/010-unterminated"),
+                         {"tasks_unverified", "clarification_unverified"})
         self.assertEqual((features["010-unterminated"] / "spec.md").read_bytes(), before)
 
     def test_inconclusive_and_failed_prerequisites_defer_dependents_and_recover(self):
@@ -1190,21 +1555,21 @@ class RevalidationTests(unittest.TestCase):
             "004-after-unreadable", dependencies=("specs/003-unreadable",)
         )
         independent = self.add_spec("005-independent")
-        for feature in (after_unknown, unreadable, after_unreadable, independent):
+        for feature in (unknown, after_unknown, unreadable, after_unreadable, independent):
             self.make_fresh(feature)
-        (unknown / "tasks.md").write_text("- [ ] Work\n", encoding="utf-8")
-        (unknown / "plan.md").write_text("# Plan\n", encoding="utf-8")
-        self.record(unknown, "tasks", "# Tasks\n- [ ] Work\n")
         independent_spec = independent / "spec.md"
         independent_spec.write_bytes(
             independent_spec.read_bytes().replace(b"Requirement.", b"Changed requirement.")
         )
         unreadable_plan = unreadable / "plan.md"
+        unreadable_baseline = status._record_path(self.root, unknown, "plan")
         original_read_bytes = Path.read_bytes
 
         def fail_plan(path):
             if path == unreadable_plan:
                 raise PermissionError("injected artifact read failure")
+            if path == unreadable_baseline:
+                raise PermissionError("injected baseline read failure")
             return original_read_bytes(path)
 
         with mock.patch.object(Path, "read_bytes", fail_plan):
@@ -1217,7 +1582,7 @@ class RevalidationTests(unittest.TestCase):
             "specs/004-after-unreadable": "inconclusive",
             "specs/005-independent": "corrected",
         })
-        self.assertEqual(self.codes(failed, "specs/001-unknown"), {"artifact_unknown"})
+        self.assertEqual(self.codes(failed, "specs/001-unknown"), {"artifact_read_failed"})
         self.assertIn("artifact_read_failed", self.codes(failed, "specs/003-unreadable"))
         self.assertTrue(any(
             "injected artifact read failure" in message
@@ -1226,7 +1591,6 @@ class RevalidationTests(unittest.TestCase):
         for feature in (unknown, after_unknown, unreadable, after_unreadable):
             self.assertIn(b"**Status**: Ready", (feature / "spec.md").read_bytes())
 
-        self.record(unknown, "plan", "# Plan\n")
         recovered = self.validate(root=self.root)
 
         self.assertEqual(set(self.outcomes(recovered).values()), {"unchanged"})
@@ -1250,239 +1614,8 @@ class RevalidationTests(unittest.TestCase):
             result = self.validate("specs/001-target")
 
         self.assertEqual(self.outcomes(result), {"specs/001-target": "corrected"})
-        self.assertEqual(self.codes(result, "specs/001-target"), {"artifact_missing"})
-
-
-class LifecycleTests(unittest.TestCase):
-    def test_ready_setting_hooks_share_dependency_blockers(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory).resolve()
-            (root / ".specify").mkdir()
-            feature = root / "specs" / "001-dependent"
-            feature.mkdir(parents=True)
-            spec = feature / "spec.md"
-            tasks = feature / "tasks.md"
-            base = {"feature_dir": str(feature), "outcome": "completed"}
-            spec.write_text(
-                '# Dependent\n\n**Status**: Draft\n'
-                '**Depends on**: ["specs/002-prerequisite"]\n',
-                encoding="utf-8",
-            )
-            tasks.write_text("- [ ] Work\n", encoding="utf-8")
-            prerequisite = root / "specs" / "002-prerequisite"
-            prerequisite.mkdir()
-            (prerequisite / "spec.md").write_text(
-                "# Prerequisite\n\n**Status**: Draft\n", encoding="utf-8"
-            )
-
-            promotion = status.apply_lifecycle(root, {
-                **base, "event": "after_analyze", "analysis_mode": "standalone", "critical": 0,
-            })
-
-            self.assertEqual(promotion["status"], "skipped")
-            self.assertIn("dependency_draft", promotion["message"])
-            self.assertIn(b"**Status**: Draft", spec.read_bytes())
-
-            spec.write_bytes(spec.read_bytes().replace(b"Draft", b"Ready"))
-            invalidated = status.apply_lifecycle(root, {
-                **base, "event": "after_converge", "tasks_appended": True,
-            })
-
-            self.assertEqual(invalidated["status"], "updated")
-            self.assertIn(b"**Status**: Draft", spec.read_bytes())
-
-    def test_every_ready_setting_event_applies_the_same_dependency_rule(self):
-        events = {
-            "standalone Analyze": {
-                "event": "after_analyze", "analysis_mode": "standalone", "critical": 0,
-            },
-            "Graduate finalization": {"event": "graduate-finalization", "readiness": "ready"},
-            "Converge": {"event": "after_converge", "tasks_appended": True},
-        }
-        cases = {
-            "missing": ('["specs/099-absent"]', "skipped", "dependency_missing"),
-            "self cycle": ('["specs/001-subject"]', "skipped", "dependency_cycle"),
-            "two-spec cycle": ('["specs/003-loop"]', "skipped", "dependency_cycle"),
-            "Draft": ('["specs/002-draft"]', "skipped", "dependency_draft"),
-            "transitive Draft": ('["specs/005-ready"]', "skipped", "dependency_draft"),
-            "ambiguous": ('["specs/006-ambiguous"]', "skipped", "dependency_ambiguous"),
-            "malformed": ("specs/002-draft", "skipped", "inconclusive"),
-            "Completed": ('["specs/004-completed"]', "updated", None),
-        }
-        prerequisites = {
-            "002-draft": ("Draft", None),
-            "003-loop": ("Ready", '["specs/001-subject"]'),
-            "004-completed": ("Completed", None),
-            "005-ready": ("Ready", '["specs/002-draft"]'),
-            "006-ambiguous": ("Completed", None),
-        }
-        original_discover = status.discover_specs
-
-        def discover_with_collision(root):
-            scope = original_discover(root)
-            return status.ProjectScope(
-                scope.root, scope.additional_roots, scope.specs,
-                scope.issues + [
-                    {"code": "ambiguous_spec_identity", "feature": "specs/006-ambiguous"}
-                ],
-                scope.gaps,
-            )
-
-        for label, payload in events.items():
-            for case, (declaration, expected, marker) in cases.items():
-                with self.subTest(event=label, case=case), tempfile.TemporaryDirectory() as directory:
-                    root = Path(directory).resolve()
-                    (root / ".specify").mkdir()
-                    for name, (state, depends) in prerequisites.items():
-                        folder = root / "specs" / name
-                        folder.mkdir(parents=True)
-                        header = f"**Depends on**: {depends}\n" if depends else ""
-                        (folder / "spec.md").write_text(
-                            f"# {name}\n\n**Status**: {state}\n{header}", encoding="utf-8"
-                        )
-                    feature = root / "specs" / "001-subject"
-                    feature.mkdir()
-                    spec = feature / "spec.md"
-                    spec.write_text(
-                        f"# Subject\n\n**Status**: Draft\n**Depends on**: {declaration}\n",
-                        encoding="utf-8",
-                    )
-                    (feature / "tasks.md").write_text("- [ ] Work\n", encoding="utf-8")
-                    original = spec.read_bytes()
-
-                    with mock.patch.object(status, "discover_specs", discover_with_collision):
-                        result = status.apply_lifecycle(root, {
-                            "feature_dir": str(feature), "outcome": "completed", **payload,
-                        })
-
-                    self.assertEqual(result["status"], expected, result)
-                    if marker:
-                        self.assertIn(marker, result["message"])
-                        self.assertEqual(spec.read_bytes(), original)
-                    else:
-                        self.assertIn(b"**Status**: Ready", spec.read_bytes())
-
-    def test_example_checkboxes_do_not_block_completion(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory).resolve()
-            (root / ".specify").mkdir()
-            feature = root / "specs" / "001-feature"
-            feature.mkdir(parents=True)
-            spec = feature / "spec.md"
-            spec.write_text("# Feature\n\n**Status**: Ready\n", encoding="utf-8")
-            (feature / "tasks.md").write_text(
-                "- [X] T001 Real task\n  - [x] T002 Nested real task\n"
-                "```text\n- [ ] Fenced example\n```\n"
-                "<!-- - [ ] Commented example -->\n> - [ ] Quoted example\n",
-                encoding="utf-8",
-            )
-
-            result = status.apply_lifecycle(root, {
-                "event": "after_implement", "outcome": "completed", "feature_dir": str(feature),
-            })
-
-            self.assertEqual(result["status"], "updated")
-            self.assertIn(b"**Status**: Completed", spec.read_bytes())
-
-    def test_inconclusive_dependency_does_not_change_status(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory).resolve()
-            (root / ".specify").mkdir()
-            feature = root / "specs" / "001-dependent"
-            feature.mkdir(parents=True)
-            spec = feature / "spec.md"
-            spec.write_text(
-                "# Dependent\n\n**Status**: Draft\n**Depends on**: [not-json]\n",
-                encoding="utf-8",
-            )
-            (feature / "tasks.md").write_text("- [ ] Work\n", encoding="utf-8")
-
-            result = status.apply_lifecycle(root, {
-                "event": "after_analyze", "outcome": "completed",
-                "feature_dir": str(feature), "analysis_mode": "standalone", "critical": 0,
-            })
-
-            self.assertEqual(result["status"], "skipped")
-            self.assertIn("inconclusive", result["message"])
-            self.assertIn(b"**Status**: Draft", spec.read_bytes())
-
-    def test_graduate_analyze_cannot_promote_before_finalization(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory).resolve()
-            (root / ".specify").mkdir()
-            feature = root / "specs" / "001-feature"
-            feature.mkdir(parents=True)
-            spec = feature / "spec.md"
-            original = b"# Feature\r\n\r\n**Status**: Draft\r\n"
-            spec.write_bytes(original)
-            (feature / "tasks.md").write_bytes(b"- [ ] T001 Do work\n")
-            base = {"feature_dir": str(feature), "outcome": "completed"}
-            finalize = {**base, "event": "graduate-finalization", "readiness": "ready"}
-            for phase, payload in (
-                ("analyze", {"event": "after_analyze", "analysis_mode": "standalone", "critical": 0, "high": 1}),
-                ("analyze", {"event": "after_analyze", "critical": 0}),
-                ("analyze", {"event": "after_analyze", "analysis_mode": "graduate-intermediate", "critical": 0, "high": 0}),
-                ("analyze", {"event": "after_converge", "tasks_appended": True}),
-                ("analyze", finalize),
-                ("plan", finalize),
-            ):
-                with self.subTest(phase=phase, payload=payload), mock.patch.dict(
-                    os.environ, {"FACTORY_GRADUATE_PHASE": phase}
-                ):
-                    result = status.apply_lifecycle(root, {**base, **payload})
-                    self.assertEqual(result["status"], "skipped")
-                    self.assertEqual(spec.read_bytes(), original)
-            with mock.patch.dict(os.environ):
-                os.environ.pop("FACTORY_GRADUATE_PHASE", None)
-                self.assertEqual(status.apply_lifecycle(root, finalize)["status"], "updated")
-            self.assertEqual(spec.read_bytes(), original.replace(b": Draft\r\n", b": Ready\r\n"))
-
-    def test_analysis_implementation_and_convergence_decisions(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory).resolve()
-            (root / ".specify").mkdir()
-            feature = root / "specs" / "001-feature"
-            feature.mkdir(parents=True)
-            spec = feature / "spec.md"
-            tasks = feature / "tasks.md"
-            base = {"feature_dir": str(feature), "outcome": "completed"}
-            open_task = b"- [ ] T001 Do work\n"
-            completed_task = b"- [X] T001 Do work\n"
-            cases = (
-                ("after_analyze", {"analysis_mode": "standalone", "critical": 0, "high": 1}, open_task, "Draft", "Ready"),
-                ("after_analyze", {"analysis_mode": "standalone", "critical": 1}, None, "Ready", "Draft"),
-                ("after_analyze", {"analysis_mode": "graduate-intermediate", "critical": 0, "high": 1}, open_task, "Ready", "Draft"),
-                ("after_analyze", {"analysis_mode": "graduate-intermediate", "critical": 0, "high": 0}, open_task, "Draft", None),
-                ("after_analyze", {"analysis_mode": "standalone", "critical": False}, open_task, "Draft", None),
-                ("after_analyze", {"analysis_mode": "standalone", "critical": 0}, completed_task, "Draft", None),
-                ("graduate-finalization", {"readiness": "ready"}, open_task, "Draft", "Ready"),
-                ("graduate-finalization", {"readiness": "ready"}, completed_task, "Draft", None),
-                ("graduate-finalization", {"readiness": "not ready (findings)"}, None, "Ready", "Draft"),
-                ("graduate-finalization", {"readiness": "not ready (clarification)"}, None, "Ready", "Draft"),
-                ("graduate-finalization", {"readiness": "unknown"}, open_task, "Draft", None),
-                ("after_implement", {}, completed_task, "Ready", "Completed"),
-                ("after_implement", {}, completed_task + b"<!-- unfinished", "Ready", None),
-                ("after_implement", {}, completed_task + open_task, "Ready", None),
-                ("after_implement", {}, b"# No tasks\n", "Ready", None),
-                ("after_converge", {"tasks_appended": True}, open_task, "Completed", "Ready"),
-                ("after_converge", {"tasks_appended": False}, open_task, "Completed", None),
-                ("after_specify", {"outcome": "cancelled"}, open_task, "Ready", None),
-            )
-            for event, extra, entries, before, target in cases:
-                with self.subTest(event=event, extra=extra, entries=entries):
-                    spec.write_text(f"# Feature\n\n**Status**: {before}\n", encoding="utf-8")
-                    if entries is not None:
-                        tasks.write_bytes(entries)
-                    else:
-                        tasks.unlink(missing_ok=True)
-                    original = spec.read_bytes()
-
-                    result = status.apply_lifecycle(root, {**base, "event": event, **extra})
-
-                    self.assertEqual(result["status"], "updated" if target else "skipped")
-                    self.assertEqual(spec.read_bytes(), original.replace(
-                        before.encode(), (target or before).encode()
-                    ))
+        self.assertIn("artifact_missing", self.codes(result, "specs/001-target"))
+        self.assertIn("artifact_read_failed", self.codes(result, "specs/001-target"))
 
 
 if __name__ == "__main__":

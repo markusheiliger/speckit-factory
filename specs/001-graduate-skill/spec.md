@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-15
 
-**Status**: Draft
+**Status**: Completed
 
 **Input**: User description: "a graduate skill as part of the extension that runs a speckit workflow (skill artifact). the workflow will covers the clarify > plan > task > analyze from in an automated way. the skill handles potential user interaction thruout the workflow. important; the workflow must not go into the usual speckit workflow folder but lives in the skill folder and is addressed by speckit using the path option"
 

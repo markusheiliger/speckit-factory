@@ -131,6 +131,7 @@ steps:
     output_encoding: utf-8
     env:
       GRADUATE_PHASE: clarify
+      GRADUATE_FEATURE: &graduate_feature "{{ inputs.feature }}"
       GRADUATE_ARGS: 'Graduate feature directory: {{ inputs.feature }}. Discovery only: identify clarification questions for spec.md without editing any file. If there are none, reply {"phase":"clarify","outcome":"complete"}. Otherwise reply {"phase":"clarify","outcome":"decision","questions":[...]} with at most 5 questions, each {"id":"<unique id>","prompt":"<question with your recommended answer>","choices":["<optional choice>"]} (omit choices for free text). Work non-interactively and never ask questions in prose. Your final output must be exactly one JSON object and nothing else.'
   - id: clarify_discover_check
     type: if
@@ -223,6 +224,7 @@ steps:
         output_encoding: utf-8
         env:
           GRADUATE_PHASE: clarify
+          GRADUATE_FEATURE: *graduate_feature
           GRADUATE_ARGS: 'Graduate feature directory: {{ inputs.feature }}. Apply the user''s answers to the specification. This continues your earlier request {{ steps.clarify_discover.output.stdout }}. The user''s answers payload is {{ inputs.clarify_answers }}. Use each answer exactly as given. If the payload lacks an answer for any requested question id, reply {"phase":"clarify","outcome":"error","message":"answers do not match the request"}. Do not request another decision. When finished, reply {"phase":"clarify","outcome":"complete"}. Work non-interactively and never ask questions in prose. Your final output must be exactly one JSON object and nothing else.'
       - id: clarify_apply_check
         type: if
@@ -252,6 +254,7 @@ steps:
         output_encoding: utf-8
         env:
           GRADUATE_PHASE: clarify
+          GRADUATE_FEATURE: *graduate_feature
           GRADUATE_ARGS: 'Graduate feature directory: {{ inputs.feature }}. Remediation discovery only: do not edit any file. Analyze findings to remediate, as a JSON list of candidate finding lists; use the first entry that is not null: {{ [([(steps.analyze.output.stdout | default(''{}'')) | from_json] | map(''findings'')), ([(steps.analyze_continue.output.stdout | default(''{}'')) | from_json] | map(''findings''))] | to_json }}. Identify any clarification questions needed to resolve the findings that affect the specification. If there are none, reply {"phase":"clarify","outcome":"complete"}. If a user decision is required before you can finish, do not perform any work that depends on it; reply {"phase":"clarify","outcome":"decision","questions":[{"id":"<unique id>","prompt":"<question with your recommended answer>","choices":["<optional choice>"]}]} (omit choices for free text). Work non-interactively and never ask questions in prose. Your final output must be exactly one JSON object and nothing else.'
       - id: fix_spec_discover_check
         type: if
@@ -340,6 +343,7 @@ steps:
           output_encoding: utf-8
           env:
             GRADUATE_PHASE: clarify
+            GRADUATE_FEATURE: *graduate_feature
             GRADUATE_ARGS: 'Graduate feature directory: {{ inputs.feature }}. Resolve the specification findings using the user''s answers. Analyze findings to remediate, as a JSON list of candidate finding lists; use the first entry that is not null: {{ [([(steps.analyze.output.stdout | default(''{}'')) | from_json] | map(''findings'')), ([(steps.analyze_continue.output.stdout | default(''{}'')) | from_json] | map(''findings''))] | to_json }}. This continues your earlier request {{ steps.fix_spec_discover.output.stdout }}. The user''s answers payload is {{ inputs.fix_spec_answers }}. Use each answer exactly as given. If the payload lacks an answer for any requested question id, reply {"phase":"clarify","outcome":"error","message":"answers do not match the request"}. Do not request another decision. When finished, reply {"phase":"clarify","outcome":"complete"}. Work non-interactively and never ask questions in prose. Your final output must be exactly one JSON object and nothing else.'
         - id: fix_spec_apply_check
           type: if
@@ -360,6 +364,7 @@ steps:
           output_encoding: utf-8
           env:
             GRADUATE_PHASE: clarify
+            GRADUATE_FEATURE: *graduate_feature
             GRADUATE_ARGS: 'Graduate feature directory: {{ inputs.feature }}. Resolve the specification findings without asking questions. Analyze findings to remediate, as a JSON list of candidate finding lists; use the first entry that is not null: {{ [([(steps.analyze.output.stdout | default(''{}'')) | from_json] | map(''findings'')), ([(steps.analyze_continue.output.stdout | default(''{}'')) | from_json] | map(''findings''))] | to_json }}. When finished, reply {"phase":"clarify","outcome":"complete"}. Work non-interactively and never ask questions in prose. Your final output must be exactly one JSON object and nothing else.'
         - id: fix_spec_update_check
           type: if
@@ -380,6 +385,7 @@ steps:
         output_encoding: utf-8
         env:
           GRADUATE_PHASE: plan
+          GRADUATE_FEATURE: *graduate_feature
           GRADUATE_ARGS: 'Graduate feature directory: {{ inputs.feature }}. Create or update plan.md and its design artifacts. Analyze findings to remediate, as a JSON list of candidate finding lists; use the first entry that is not null: {{ [([(steps.analyze.output.stdout | default(''{}'')) | from_json] | map(''findings'')), ([(steps.analyze_continue.output.stdout | default(''{}'')) | from_json] | map(''findings''))] | to_json }}. If a user decision is required before you can finish, do not perform any work that depends on it; reply {"phase":"plan","outcome":"decision","questions":[{"id":"<unique id>","prompt":"<question with your recommended answer>","choices":["<optional choice>"]}]} (omit choices for free text). When finished, reply {"phase":"plan","outcome":"complete"}. Work non-interactively and never ask questions in prose. Your final output must be exactly one JSON object and nothing else.'
       - id: plan_check
         type: if
@@ -481,6 +487,7 @@ steps:
           output_encoding: utf-8
           env:
             GRADUATE_PHASE: plan
+            GRADUATE_FEATURE: *graduate_feature
             GRADUATE_ARGS: 'Graduate feature directory: {{ inputs.feature }}. Create or update plan.md and its design artifacts. Analyze findings to remediate, as a JSON list of candidate finding lists; use the first entry that is not null: {{ [([(steps.analyze.output.stdout | default(''{}'')) | from_json] | map(''findings'')), ([(steps.analyze_continue.output.stdout | default(''{}'')) | from_json] | map(''findings''))] | to_json }}. This continues your earlier request {{ steps.plan.output.stdout }}. The user''s answers payload is {{ inputs.plan_answers }}. Use each answer exactly as given. If the payload lacks an answer for any requested question id, reply {"phase":"plan","outcome":"error","message":"answers do not match the request"}. Do not request another decision. When finished, reply {"phase":"plan","outcome":"complete"}. Work non-interactively and never ask questions in prose. Your final output must be exactly one JSON object and nothing else.'
         - id: plan_continue_check
           type: if
@@ -497,6 +504,7 @@ steps:
       output_encoding: utf-8
       env:
         GRADUATE_PHASE: tasks
+        GRADUATE_FEATURE: *graduate_feature
         GRADUATE_ARGS: 'Graduate feature directory: {{ inputs.feature }}. Create or update tasks.md from the current design artifacts. Analyze findings to remediate, as a JSON list of candidate finding lists; use the first entry that is not null: {{ [([(steps.analyze.output.stdout | default(''{}'')) | from_json] | map(''findings'')), ([(steps.analyze_continue.output.stdout | default(''{}'')) | from_json] | map(''findings''))] | to_json }}. If a user decision is required before you can finish, do not perform any work that depends on it; reply {"phase":"tasks","outcome":"decision","questions":[{"id":"<unique id>","prompt":"<question with your recommended answer>","choices":["<optional choice>"]}]} (omit choices for free text). When finished, reply {"phase":"tasks","outcome":"complete"}. Work non-interactively and never ask questions in prose. Your final output must be exactly one JSON object and nothing else.'
     - id: tasks_check
       type: if
@@ -598,6 +606,7 @@ steps:
         output_encoding: utf-8
         env:
           GRADUATE_PHASE: tasks
+          GRADUATE_FEATURE: *graduate_feature
           GRADUATE_ARGS: 'Graduate feature directory: {{ inputs.feature }}. Create or update tasks.md from the current design artifacts. Analyze findings to remediate, as a JSON list of candidate finding lists; use the first entry that is not null: {{ [([(steps.analyze.output.stdout | default(''{}'')) | from_json] | map(''findings'')), ([(steps.analyze_continue.output.stdout | default(''{}'')) | from_json] | map(''findings''))] | to_json }}. This continues your earlier request {{ steps.tasks.output.stdout }}. The user''s answers payload is {{ inputs.tasks_answers }}. Use each answer exactly as given. If the payload lacks an answer for any requested question id, reply {"phase":"tasks","outcome":"error","message":"answers do not match the request"}. Do not request another decision. When finished, reply {"phase":"tasks","outcome":"complete"}. Work non-interactively and never ask questions in prose. Your final output must be exactly one JSON object and nothing else.'
       - id: tasks_continue_check
         type: if
@@ -614,6 +623,7 @@ steps:
       output_encoding: utf-8
       env:
         GRADUATE_PHASE: analyze
+        GRADUATE_FEATURE: *graduate_feature
         GRADUATE_ARGS: 'Graduate feature directory: {{ inputs.feature }}. Analyze spec.md, plan.md and tasks.md read-only. If a user decision is required before you can finish, do not perform any work that depends on it; reply {"phase":"analyze","outcome":"decision","questions":[{"id":"<unique id>","prompt":"<question with your recommended answer>","choices":["<optional choice>"]}]} (omit choices for free text). Otherwise: Reply {"phase":"analyze","outcome":"complete","critical":<int>,"high":<int>,"medium":<int>,"low":<int>,"route":"<clarify|plan|tasks|none>","findings":[{"id":"<id>","severity":"<CRITICAL|HIGH>","artifact":"<spec|plan|tasks>","summary":"<text>"}],"report":"<full report>"}. Counts are JSON integers. findings lists every CRITICAL and HIGH finding with the earliest artifact it affects. route is clarify if any finding affects spec, else plan if any affects plan, else tasks; it is none exactly when critical and high are both 0. Work non-interactively and never ask questions in prose. Your final output must be exactly one JSON object and nothing else.'
     - id: analyze_check
       type: if
@@ -715,6 +725,7 @@ steps:
         output_encoding: utf-8
         env:
           GRADUATE_PHASE: analyze
+          GRADUATE_FEATURE: *graduate_feature
           GRADUATE_ARGS: 'Graduate feature directory: {{ inputs.feature }}. Analyze spec.md, plan.md and tasks.md read-only. This continues your earlier request {{ steps.analyze.output.stdout }}. The user''s answers payload is {{ inputs.analyze_answers }}. Use each answer exactly as given. If the payload lacks an answer for any requested question id, reply {"phase":"analyze","outcome":"error","message":"answers do not match the request"}. Do not request another decision. Reply {"phase":"analyze","outcome":"complete","critical":<int>,"high":<int>,"medium":<int>,"low":<int>,"route":"<clarify|plan|tasks|none>","findings":[{"id":"<id>","severity":"<CRITICAL|HIGH>","artifact":"<spec|plan|tasks>","summary":"<text>"}],"report":"<full report>"}. Counts are JSON integers. findings lists every CRITICAL and HIGH finding with the earliest artifact it affects. route is clarify if any finding affects spec, else plan if any affects plan, else tasks; it is none exactly when critical and high are both 0. Work non-interactively and never ask questions in prose. Your final output must be exactly one JSON object and nothing else.'
     - id: validate_analyze
       type: if
