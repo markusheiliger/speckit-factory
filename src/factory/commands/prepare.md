@@ -17,7 +17,18 @@ commit, push or change GitHub settings.
 $ARGUMENTS
 ```
 
-Prepare takes no input. Ignore any arguments other than to mention that they were not used.
+Trim the whole argument text, then decide before doing anything else:
+
+- **Empty**: run Prepare normally.
+- **Exactly `force`** (lowercase, nothing else): run Prepare in force mode. The argument is the user's
+  explicit confirmation; ask no questions.
+- **Anything else** (for example `Force`, `--force` or `force now`): stop before running anything,
+  say the argument is not supported, and show the usage `/speckit-factory-prepare [force]`.
+
+Force mode changes one case only: a workflow file Prepare wrote earlier and the user changed since is
+replaced with the bundled version, and Prepare keeps no copy of the local changes. Files Prepare did
+not write, paths that are not regular files, and files that change during the run are still never
+overwritten.
 
 ## 1. Preflight
 
@@ -39,14 +50,21 @@ back to another workflow location.
 
 ## 2. Run
 
-From the repository root, run exactly once with empty, non-interactive standard input:
+From the repository root, run exactly once with empty, non-interactive standard input. Without
+force mode:
 
 ```text
 specify workflow run "<absolute workflow path>" --json
 ```
 
-Do not pass inputs and do not retry automatically. The result is one JSON object with `run_id` and
-`status`.
+In force mode:
+
+```text
+specify workflow run "<absolute workflow path>" --input force=true --json
+```
+
+Never pass any input other than `force=true`, and do not retry automatically. The result is one JSON
+object with `run_id` and `status`.
 
 ## 3. Read the outcome
 
@@ -58,17 +76,24 @@ Do not pass inputs and do not retry automatically. The result is one JSON object
    `step_results.apply.status` and `step_results.validate.status` are both `completed`. Any other
    status, including `paused`, is a failure.
 4. The per-file outcome is `step_results.apply.output.data.files`: a list of entries with `path`,
-   `action` and `reason`. Never reconstruct it by looking at files.
+   `action` and `reason`. Never reconstruct it by looking at files. Whether force mode was used is
+   `step_results.apply.output.data.force`.
 
 ## 4. Report
 
-On success, show one table row per entry in the given order with its path, action and reason, then
-summarize the counts per action. Explain what needs the user's attention:
+On success, first state whether force mode was used (from `step_results.apply.output.data.force`).
+Then show one table row per entry in the given order with its path, action and reason, and summarize
+the counts per action. Explain what needs the user's attention:
 
 - `installed` / `upgraded`: the file was written; review and commit it when ready.
-- `unchanged`: nothing to do.
+- `unchanged`: nothing to do. In force mode this includes a file the user had edited to match the
+  bundled version exactly; only its record was updated.
+- `overwritten` (force mode only): the file had local changes; they were replaced with the bundled
+  version and Prepare kept no copy. Review the result with `git diff`, and recover the changes from
+  version control (the commit or stash made beforehand) if they are still needed.
 - `skipped-modified`: the file was changed locally after Prepare wrote it, so Prepare kept it. Merge
-  the bundled version by hand if wanted.
+  the bundled version by hand if wanted, or run `/speckit-factory-prepare force` to replace it. When
+  the reason says it is not a regular file or changed during the run, force does not apply.
 - `skipped-untracked`: a file Prepare did not install already exists at that path, so Prepare kept it
   and does not manage it. To let Prepare manage it, move or remove it and run Prepare again.
 - `retired`: the current Factory release no longer ships this workflow. Prepare neither deleted nor

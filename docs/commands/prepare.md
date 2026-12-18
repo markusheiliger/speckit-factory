@@ -13,10 +13,20 @@ manually, requests no repository permissions and performs no synchronization or 
 ## Invocation
 
 ```text
-/speckit-factory-prepare
+/speckit-factory-prepare [force]
 ```
 
-Prepare takes no parameters and asks no questions.
+| Argument | Effect |
+|---|---|
+| none | Install missing workflows and upgrade unmodified ones; files you changed are kept. |
+| `force` | Also replace workflows Prepare wrote earlier and you changed since, with the bundled versions. See [Force mode](#force-mode). |
+
+Any other argument, such as `Force` or `--force`, stops Prepare before it runs anything and shows
+the usage. Prepare asks no questions; the `force` argument is your confirmation.
+
+Running the bundled workflow directly with `specify workflow run` behaves the same: its optional
+input `force` accepts exactly `true` or `false` and defaults to `false`. Spec Kit rejects any other
+value before the run starts.
 
 ## Prerequisites
 
@@ -32,20 +42,24 @@ Prepare takes no parameters and asks no questions.
 ```mermaid
 %%{init: {"flowchart": {"curve": "linear"}}}%%
 flowchart TD
-    start(["/speckit-factory-prepare"]) --> preflight["Preflight: skill resources, specify, python3, repository root"]
+    start(["/speckit-factory-prepare [force]"]) --> args{"Argument"}
+    args -->|other text| usage(["Stopped: usage shown, nothing run"])
+    args -->|none or force| preflight["Preflight: skill resources, specify, python3, repository root"]
     preflight -->|check fails| stopped(["Stopped: nothing run"])
-    preflight --> apply["apply: decide and write each workflow file"]
+    preflight --> apply["apply: decide and write each workflow file<br/>force adds --input force=true"]
     apply -->|error| failed(["Failed: run ID and error"])
     apply --> validate["validate: check the JSON report"]
     validate -->|invalid report| failed
-    validate -->|valid report| done(["Completed: one result per file"])
+    validate -->|valid report| done(["Completed: force mode and one result per file"])
 ```
 
 The bundled workflow `workflows/prepare.yml` runs once from the generated skill folder with
-`specify workflow run <path> --json`. It has two shell steps and no agent steps: `apply` runs the
-bundled `prepare.py`, which makes every decision and file change and prints one JSON report, and
-`validate` checks that report. Prepare reads the outcome from
-`.specify/workflows/runs/<run_id>/state.json`; it never inspects or writes workflow files itself.
+`specify workflow run <path> --json`, adding `--input force=true` in force mode. It has two shell
+steps and no agent steps: `apply` runs the bundled `prepare.py`, which makes every decision and
+file change and prints one JSON report, and `validate` checks that report, including that it
+states the same force mode as the run and lists `overwritten` only in force mode. Prepare reads
+the outcome from `.specify/workflows/runs/<run_id>/state.json`; it never inspects or writes
+workflow files itself.
 
 Bundled sources live in the extension's `github/` folder, which mirrors your `.github/`. Prepare
 processes only `github/workflows/`.
@@ -61,27 +75,53 @@ flowchart TD
     exists -->|no| installed(["installed"])
     exists -->|yes| recorded{"Written by Prepare?"}
     recorded -->|no| untracked(["skipped-untracked"])
-    recorded -->|yes| edited{"Changed since Prepare wrote it?"}
-    edited -->|yes| modified(["skipped-modified"])
+    recorded -->|yes| regular{"Regular file?"}
+    regular -->|no| notregular(["skipped-modified"])
+    regular -->|yes| edited{"Changed since Prepare wrote it?"}
+    edited -->|yes| force{"Force mode?"}
+    force -->|no| modified(["skipped-modified"])
+    force -->|yes| same{"Matches the bundle?"}
+    same -->|yes| realigned(["unchanged, record updated"])
+    same -->|no| overwritten(["overwritten"])
     edited -->|no| current{"Matches the bundle?"}
     current -->|yes| unchanged(["unchanged"])
     current -->|no| upgraded(["upgraded"])
 ```
 
+A file that changes between this decision and the write is kept and reported `skipped-modified`
+(changed during the run); a file that appears before an install is kept and reported
+`skipped-untracked`. Both apply with and without force.
+
 ## Results
 
-Prepare reports each file once, sorted by path, with an action and a reason:
+Prepare reports whether force mode was used, then each file once, sorted by path, with an action
+and a reason:
 
 | Action | Meaning | What to do |
 |---|---|---|
 | `installed` | The destination was missing; the bundled file was written and recorded. | Review and commit it. |
 | `upgraded` | The file still matched what Prepare last wrote and the bundle changed; it was replaced. | Review and commit it. |
-| `unchanged` | The file already matches the bundle; nothing was written. | Nothing. |
-| `skipped-modified` | The file was changed locally after Prepare wrote it, or is not a regular file; it was kept. | Merge the bundled version by hand if you want it. |
+| `unchanged` | The file already matches the bundle; nothing was written. In force mode this includes a file you had edited to match the bundle exactly; only its record was updated. | Nothing. |
+| `overwritten` | Force mode only: the file was changed locally after Prepare wrote it; your changes were replaced with the bundled version and no copy was kept. | Review with `git diff`; recover changes you still need from version control. |
+| `skipped-modified` | The file was changed locally after Prepare wrote it, is not a regular file, or changed during the run; it was kept. | Merge the bundled version by hand, or for a locally changed file, use [force mode](#force-mode). |
 | `skipped-untracked` | A file Prepare did not write already exists there, even with identical content; it was kept and is not managed. | To let Prepare manage it, move or remove it and run Prepare again. |
 | `retired` | Prepare wrote it earlier but the bundle no longer ships it; it was neither deleted nor recreated. | Delete it if you no longer need it. |
 
 Prepare only changes local files. It never commits, pushes or changes GitHub settings.
+
+## Force mode
+
+`/speckit-factory-prepare force` resets workflows Prepare wrote earlier to the bundled versions,
+discarding your local changes to them. Prepare keeps no backup, so before you use it:
+
+1. Commit or stash your local changes to `.github/workflows/`.
+2. Run `/speckit-factory-prepare force`.
+3. Review the files reported as `overwritten` with `git diff`, then commit them together with
+   `.specify/factory/prepare/manifest.json`.
+
+Force mode never touches anything else: files Prepare did not write (even with identical content),
+paths that are not regular files, files that change during the run, and retired files are handled
+exactly as without force, and no new files are recorded as Prepare-managed.
 
 ## Ownership and recovery
 

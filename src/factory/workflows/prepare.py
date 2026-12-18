@@ -6,6 +6,10 @@ Run from the consumer project root by the Prepare Spec Kit workflow:
     prepare.py apply      decide and apply every file change, print one JSON report
     prepare.py validate   check the report in $PREPARE_REPORT; never touches workflows
 
+Both modes read the optional $PREPARE_FORCE (``true`` or ``false``; unset means ``false``) and
+refuse any other value before touching any state. With force, a Prepare-managed file that was
+changed locally is replaced with the bundled content; nothing else changes.
+
 Bundled sources live in ``../github/workflows/`` relative to this file. Ownership is
 recorded in ``.specify/factory/prepare/manifest.json`` (repository-relative path ->
 SHA-256 of the bytes Prepare last published). At most one publication is in flight; it
@@ -23,7 +27,8 @@ import stat
 import sys
 from pathlib import Path
 
-ACTIONS = ("installed", "upgraded", "unchanged", "skipped-modified", "skipped-untracked", "retired")
+ACTIONS = ("installed", "upgraded", "unchanged", "overwritten", "skipped-modified", "skipped-untracked",
+           "retired")
 MANIFEST_VERSION = 1
 PENDING_VERSION = 1
 WORKFLOWS = (".github", "workflows")
@@ -34,6 +39,7 @@ DIGEST = re.compile(r"^[0-9a-f]{64}$")
 SCRATCH = re.compile(r"^\.prepare-[0-9a-f]{32}\.(stage|swap)$")
 REPARSE_POINT = 0x400
 FAULT_ENV = "PREPARE_TEST_FAULT"
+FORCE_ENV = "PREPARE_FORCE"
 
 REASONS = {
     "installed": "Destination did not exist.",
@@ -41,6 +47,8 @@ REASONS = {
     "upgraded": "Managed file was unmodified and the bundled content changed.",
     "unchanged": "Managed file already matches the bundled content.",
     "modified": "Managed file was changed locally; left unchanged.",
+    "overwritten": "Managed file was changed locally; replaced with the bundled content because force was used.",
+    "realigned": "Managed file was changed locally to match the bundled content; record updated.",
     "not-regular": "Destination is not a regular file; left unchanged.",
     "changed-during-run": "Managed file changed during the run; left unchanged.",
     "untracked": "Destination exists but was not installed by Prepare; left unchanged.",
@@ -170,6 +178,23 @@ def fault(point: str, name: str) -> None:
     os._exit(70)
 
 
+def race(dest: Path, name: str) -> None:
+    """Test-only race injection: PREPARE_TEST_FAULT=race:<name> changes or creates dest, then continues."""
+    if os.environ.get(FAULT_ENV) != f"race:{name}":
+        return
+    with open(dest, "ab") as handle:
+        handle.write(b"#")
+
+
+def force_mode() -> bool:
+    value = os.environ.get(FORCE_ENV)
+    if value is None or value == "false":
+        return False
+    if value == "true":
+        return True
+    raise PrepareError(f"{FORCE_ENV} must be 'true' or 'false', not {value!r}.")
+
+
 class Lock:
     def __init__(self, path: Path):
         self.path = path
@@ -252,9 +277,10 @@ def check_collisions(names) -> None:
 
 
 class Prepare:
-    def __init__(self, root: Path, helper: Path):
+    def __init__(self, root: Path, helper: Path, force: bool = False):
         self.root = root
         self.helper = helper
+        self.force = force
         self.state_dir: Path | None = None
         self.workflows: Path | None = None
         self.manifest: dict[str, str] = {}
@@ -286,8 +312,8 @@ class Prepare:
                 else:
                     action, reason = self.apply(path, name, bundle[name])
                 files.append({"path": path, "action": action, "reason": REASONS[reason]})
-        report = {"files": files}
-        validate_report(report)
+        report = {"force": self.force, "files": files}
+        validate_report(report, self.force)
         return report
 
     def apply(self, path: str, name: str, data: bytes) -> tuple[str, str]:
@@ -303,7 +329,13 @@ class Prepare:
             return "skipped-modified", "not-regular"
         current = sha256(dest.read_bytes())
         if current != recorded:
-            return "skipped-modified", "modified"
+            if not self.force:
+                return "skipped-modified", "modified"
+            if current == sha256(data):
+                self.manifest[path] = current
+                save_manifest(self.manifest_path, self.manifest)
+                return "unchanged", "realigned"
+            return self.publish(path, name, data, expected=current) or ("overwritten", "overwritten")
         if current == sha256(data):
             return "unchanged", "unchanged"
         return self.publish(path, name, data, expected=recorded) or ("upgraded", "upgraded")
@@ -323,6 +355,7 @@ class Prepare:
         if sha256(stage.read_bytes()) != intended:
             raise PrepareError(f"Staged content for {path} does not match the bundle.")
         fault("before-publish", name)
+        race(dest, name)
         try:
             if expected is None:
                 fault("link-error", name)
@@ -397,9 +430,13 @@ class Prepare:
         return os.path.samefile(dest, stage) and sha256(dest.read_bytes()) == intended
 
 
-def validate_report(report) -> None:
-    if not isinstance(report, dict) or set(report) != {"files"} or not isinstance(report["files"], list):
-        raise PrepareError("The report must be a JSON object with exactly one key, files, holding a list.")
+def validate_report(report, force: bool) -> None:
+    if not isinstance(report, dict) or set(report) != {"force", "files"} or not isinstance(report["files"], list):
+        raise PrepareError("The report must be a JSON object with exactly the keys force and files, "
+                           "files holding a list.")
+    if not isinstance(report["force"], bool) or report["force"] != force:
+        raise PrepareError(f"The report's force flag must be the boolean {str(force).lower()}, "
+                           "matching this run.")
     if not report["files"]:
         raise PrepareError("The report lists no files.")
     previous = None
@@ -414,6 +451,8 @@ def validate_report(report) -> None:
         previous = path
         if entry["action"] not in ACTIONS:
             raise PrepareError(f"Report action {entry['action']!r} for {path} is not supported.")
+        if entry["action"] == "overwritten" and not force:
+            raise PrepareError(f"Report action 'overwritten' for {path} requires force mode.")
         if not isinstance(entry["reason"], str) or not entry["reason"].strip():
             raise PrepareError(f"Report entry for {path} has no reason.")
 
@@ -427,8 +466,9 @@ def main(argv: list[str]) -> int:
     mode = argv[1] if len(argv) == 2 else None
     try:
         if mode == "apply":
-            emit(Prepare(Path.cwd(), Path(__file__)).run())
+            emit(Prepare(Path.cwd(), Path(__file__), force_mode()).run())
         elif mode == "validate":
+            force = force_mode()
             text = os.environ.get("PREPARE_REPORT")
             if text is None:
                 raise PrepareError("PREPARE_REPORT is not set.")
@@ -436,10 +476,10 @@ def main(argv: list[str]) -> int:
                 report = load_json(text)
             except ValueError as exc:
                 raise PrepareError(f"The report is not valid JSON: {exc}") from exc
-            validate_report(report)
+            validate_report(report, force)
             emit({"valid": True, "files": len(report["files"])})
         else:
-            sys.stderr.write("usage: prepare.py apply|validate\n")
+            sys.stderr.write("usage: prepare.py apply|validate  (optional env PREPARE_FORCE=true|false)\n")
             return 2
     except PrepareError as exc:
         sys.stderr.write(f"prepare: error: {exc}\n")

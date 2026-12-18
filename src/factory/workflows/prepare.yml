@@ -1,15 +1,22 @@
 # Prepare workflow, run by the prepare skill from its own skill folder.
 # Shell steps only: the bundled helper makes every decision and file change,
 # and the second step fails the run unless the helper's report is valid.
+# The force input reaches the helper only through env, never through a run line.
 schema_version: '1.0'
 workflow:
   id: speckit-factory-prepare
   name: Prepare
-  version: 0.1.0
+  version: 0.2.0
   author: Markus Heiliger
   description: Installs or safely upgrades the GitHub Actions workflows bundled with Spec Kit Factory.
 requires:
   speckit_version: '>=1.4.8'
+inputs:
+  force:
+    type: string
+    enum: ['true', 'false']
+    default: 'false'
+    description: Replace Prepare-managed workflows that were changed locally with the bundled versions.
 steps:
 - id: apply
   type: shell
@@ -17,6 +24,8 @@ steps:
   timeout: 300
   output_format: json
   output_encoding: utf-8
+  env:
+    PREPARE_FORCE: '{{ inputs.force }}'
 - id: validate
   type: shell
   run: python3 -c "import os,runpy,sys; sys.argv=['prepare.py','validate']; runpy.run_path(os.path.join(os.environ['SPECKIT_WORKFLOW_DIR'], 'prepare.py'), run_name='__main__')"
@@ -25,3 +34,4 @@ steps:
   output_encoding: utf-8
   env:
     PREPARE_REPORT: '{{ steps.apply.output.stdout }}'
+    PREPARE_FORCE: '{{ inputs.force }}'

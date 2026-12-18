@@ -19,8 +19,19 @@ across Factory upgrades, without overwriting your own changes.
 
 - Unmodified files are `upgraded` when the bundle changed; review and commit them.
 - Files you changed are `skipped-modified` and kept; merge the bundled version by hand if you want
-  it.
+  it, or [reset them](#reset-changed-workflows).
 - Files the bundle no longer ships are `retired` and left in place; delete them if you don't need
   them.
 
 See the [Prepare results](../commands/prepare.md#results) for every action.
+
+## Reset changed workflows
+
+To replace workflows you changed with the bundled versions:
+
+1. Commit or stash your changes to `.github/workflows/`; Prepare keeps no backup.
+2. Run `/speckit-factory-prepare force`.
+3. Review the files reported as `overwritten` with `git diff`, then commit them with the manifest.
+
+Files Prepare did not write are never replaced, even in force mode. See
+[Force mode](../commands/prepare.md#force-mode) for exactly what it changes.

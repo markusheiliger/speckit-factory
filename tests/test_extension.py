@@ -310,7 +310,10 @@ class PrepareManifestTests(unittest.TestCase):
     def test_workflow_is_shell_only_and_validates_the_report_through_env(self):
         self.assertEqual(self.workflow["workflow"]["id"], "speckit-factory-prepare")
         self.assertNotIn("integration", self.workflow["workflow"])
-        self.assertNotIn("inputs", self.workflow)
+        self.assertEqual(self.workflow["workflow"]["version"], "0.2.0")
+        self.assertEqual(list(self.workflow["inputs"]), ["force"])
+        force = self.workflow["inputs"]["force"]
+        self.assertEqual((force["type"], force["enum"], force["default"]), ("string", ["true", "false"], "false"))
         self.assertEqual(list(self.steps), ["apply", "validate"])
         for mode, step in self.steps.items():
             self.assertEqual(step["type"], "shell")
@@ -318,7 +321,9 @@ class PrepareManifestTests(unittest.TestCase):
             self.assertIn("os.environ['SPECKIT_WORKFLOW_DIR'], 'prepare.py'", step["run"])
             self.assertIn(f"sys.argv=['prepare.py','{mode}']", step["run"])
             self.assertNotIn("{{", step["run"])
-        self.assertEqual(self.steps["validate"]["env"], {"PREPARE_REPORT": "{{ steps.apply.output.stdout }}"})
+        self.assertEqual(self.steps["apply"]["env"], {"PREPARE_FORCE": "{{ inputs.force }}"})
+        self.assertEqual(self.steps["validate"]["env"], {"PREPARE_REPORT": "{{ steps.apply.output.stdout }}",
+                                                         "PREPARE_FORCE": "{{ inputs.force }}"})
 
     def test_placeholder_is_manual_only_without_permissions_or_actions(self):
         data = yaml.safe_load((EXTENSION / "github" / "workflows" / "speckit-sync.yml").read_text(encoding="utf-8"))
@@ -352,14 +357,36 @@ class PrepareInstructionTests(unittest.TestCase):
             "Stop before running anything if any check fails",
             "run exactly once with empty, non-interactive standard input",
             'specify workflow run "<absolute workflow path>" --json',
+            'specify workflow run "<absolute workflow path>" --input force=true --json',
+            "Never pass any input other than `force=true`",
             "do not retry automatically",
             "`.specify/workflows/runs/<run_id>/state.json`",
             "`step_results.apply.status` and `step_results.validate.status` are both `completed`",
             "`step_results.apply.output.data.files`",
             "Never reconstruct it by looking at files",
+            "state whether force mode was used (from `step_results.apply.output.data.force`)",
+            "`overwritten` (force mode only)",
+            "Prepare kept no copy",
+            "`git diff`",
             "Do not claim whether files were or were not written",
         ):
             self.assertIn(phrase, self.command)
+
+    def test_arguments_are_empty_or_exactly_force(self):
+        for phrase in (
+            "Trim the whole argument text, then decide before doing anything else",
+            "**Empty**: run Prepare normally",
+            "**Exactly `force`** (lowercase, nothing else): run Prepare in force mode",
+            "ask no questions",
+            "**Anything else** (for example `Force`, `--force` or `force now`): stop before running anything",
+            "show the usage `/speckit-factory-prepare [force]`",
+            "Files Prepare did not write, paths that are not regular files, and files that change during "
+            "the run are still never overwritten",
+        ):
+            self.assertIn(phrase, self.command)
+        self.assertNotIn("Ignore any arguments", self.command)
+        self.assertNotIn("Do not pass inputs", self.command)
+        self.assertLess(self.command.index("Trim the whole argument text"), self.command.index("## 1. Preflight"))
 
 
 class TimestampManifestTests(unittest.TestCase):
