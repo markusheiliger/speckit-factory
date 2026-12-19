@@ -444,11 +444,17 @@ class PrepareManifestTests(unittest.TestCase):
     def test_prepare_skill_bundles_its_workflow_helper_and_github_workflows(self):
         prepare = next(c for c in manifest()["provides"]["commands"] if c["name"] == "speckit.factory.prepare")
         self.assertEqual(prepare["file"], "commands/prepare.md")
-        self.assertEqual(prepare["resources"], ["workflows/prepare.yml", "workflows/prepare.py",
-                                                "github/workflows/speckit-sync.yml"])
+        self.assertEqual(prepare["resources"][:2], ["workflows/prepare.yml", "workflows/prepare.py"])
         bundled = sorted(p.relative_to(EXTENSION).as_posix() for p in (EXTENSION / "github").rglob("*")
                          if p.is_file())
-        self.assertEqual(bundled, ["github/workflows/speckit-sync.yml"])
+        self.assertEqual(sorted(prepare["resources"][2:]), bundled)
+        self.assertIn("github/workflows/speckit-sync.yml", bundled)
+
+    def test_status_declares_no_resources_and_the_sync_workflow_ships(self):
+        status = next(c for c in manifest()["provides"]["commands"] if c["name"] == "speckit.factory.status")
+        self.assertNotIn("resources", status)
+        for name in ("sync.yml", "sync.py"):
+            self.assertTrue((EXTENSION / "workflows" / name).is_file(), name)
 
     def test_workflow_is_shell_only_and_validates_the_report_through_env(self):
         self.assertEqual(self.workflow["workflow"]["id"], "speckit-factory-prepare")
@@ -467,14 +473,45 @@ class PrepareManifestTests(unittest.TestCase):
         self.assertEqual(self.steps["validate"]["env"], {"PREPARE_REPORT": "{{ steps.apply.output.stdout }}",
                                                          "PREPARE_FORCE": "{{ inputs.force }}"})
 
-    def test_placeholder_is_manual_only_without_permissions_or_actions(self):
-        data = yaml.safe_load((EXTENSION / "github" / "workflows" / "speckit-sync.yml").read_text(encoding="utf-8"))
-        triggers = data.get("on", data.get(True))
-        self.assertEqual(list(triggers), ["workflow_dispatch"])
-        self.assertEqual(data["permissions"], {})
-        steps = [step for job in data["jobs"].values() for step in job["steps"]]
-        self.assertTrue(steps)
-        self.assertTrue(all("uses" not in step for step in steps))
+    def test_sync_spec_kit_workflow_runs_status_once(self):
+        data = yaml.safe_load((EXTENSION / "workflows" / "sync.yml").read_text(encoding="utf-8"))
+        [step] = data["steps"]
+        self.assertEqual((step["id"], step["command"], step["capture"]), ("status", "speckit.factory.status", True))
+        self.assertNotIn("run", step)
+
+    def test_sync_companion_page(self):
+        page = EXTENSION / "github" / "workflows" / "speckit-sync" / "README.md"
+        text = page.read_text(encoding="utf-8")
+        blocks = re.findall(r"```mermaid\n(.*?)```", text.replace("\r\n", "\n"), re.DOTALL)
+        self.assertGreaterEqual(len(blocks), 3)
+        for block in blocks:
+            self.assertTrue(block.startswith('%%{init: {"flowchart": {"curve": "linear"}}}%%\n'), block[:60])
+        links = re.findall(r"\]\(([^)]+)\)", text)
+        self.assertTrue(links)
+        for link in links:
+            with self.subTest(link):
+                if link.startswith("https://"):
+                    self.assertTrue(link.startswith("https://github.com/markusheiliger/speckit-factory/blob/main/docs/"))
+                    target = ROOT / link.split("/blob/main/", 1)[1].split("#", 1)[0]
+                    self.assertTrue(target.is_file(), target)
+                else:
+                    self.assertNotIn("..", link)
+                    self.assertTrue((page.parent / link.split("#", 1)[0]).is_file(), link)
+
+    def test_sync_help_page_is_linked(self):
+        page = ROOT / "docs" / "scenarios" / "sync-status-in-ci.md"
+        self.assertTrue(page.is_file())
+        text = page.read_text(encoding="utf-8")
+        self.assertIn('%%{init: {"flowchart": {"curve": "linear"}}}%%', text)
+        self.assertIn("https://github.com/markusheiliger/speckit-factory/blob/main/src/factory/github/workflows/"
+                      "speckit-sync/README.md", text)
+        for source, link in ((ROOT / "docs" / "README.md", "scenarios/sync-status-in-ci.md"),
+                             (ROOT / "docs" / "commands" / "prepare.md", "../scenarios/sync-status-in-ci.md"),
+                             (ROOT / "docs" / "commands" / "status.md", "../scenarios/sync-status-in-ci.md"),
+                             (ROOT / "docs" / "scenarios" / "github-actions-workflows.md", "sync-status-in-ci.md"),
+                             (ROOT / "docs" / "scenarios" / "track-spec-status.md", "sync-status-in-ci.md")):
+            with self.subTest(source.name):
+                self.assertIn(f"]({link}", source.read_text(encoding="utf-8"))
 
 
 class PrepareInstructionTests(unittest.TestCase):

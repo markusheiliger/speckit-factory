@@ -22,7 +22,9 @@ ROOT = Path(__file__).resolve().parents[1]
 EXTENSION = ROOT / "src" / "factory"
 HELPER = EXTENSION / "workflows" / "prepare.py"
 WORKFLOW = EXTENSION / "workflows" / "prepare.yml"
-BUNDLED = EXTENSION / "github" / "workflows" / "speckit-sync.yml"
+BUNDLE = {p.relative_to(EXTENSION / "github" / "workflows").as_posix(): p.read_bytes()
+          for p in sorted((EXTENSION / "github" / "workflows").rglob("*")) if p.is_file()}
+UNCHANGED = "Managed file already matches the bundled content."
 FORCE_REASONS = {
     "overwritten": "Managed file was changed locally; replaced with the bundled content because force was used.",
     "realigned": "Managed file was changed locally to match the bundled content; record updated.",
@@ -75,6 +77,7 @@ class Project:
         shutil.rmtree(source, ignore_errors=True)
         source.mkdir(parents=True)
         for name, data in bundle.items():
+            (source / name).parent.mkdir(parents=True, exist_ok=True)
             (source / name).write_bytes(data)
 
     def run(self, mode: str = "apply", force=None, **extra: str) -> tuple[int, dict | None, str]:
@@ -683,6 +686,188 @@ class ForceRecoveryTests(ProjectTestCase):
         self.assertEqual(project.snapshot(), before)
 
 
+PLACEHOLDER = (b"# Placeholder installed by Spec Kit Factory's /speckit-factory-prepare.\n"
+               b"# It only runs when started manually and performs no synchronization or deployment.\n"
+               b"name: Spec Kit sync\n\non:\n  workflow_dispatch:\n\npermissions: {}\n\njobs:\n"
+               b"  placeholder:\n    name: Placeholder\n    runs-on: ubuntu-latest\n    steps:\n"
+               b"      - name: Report placeholder\n"
+               b"        run: echo \"Spec Kit sync is a placeholder. No synchronization or deployment is performed.\"\n")
+UNIT = {"s.yml": b"workflow: 2\n", "s/README.md": b"# s\n", "s/a.py": b"a = 1\n", "s/b.py": b"b = 1\n"}
+
+
+def blocked(path: str, why: str) -> str:
+    return f"Not written because {path} {why}; left unchanged."
+
+
+class WorkflowUnitTests(ProjectTestCase):
+    """A workflow and its same-named folder are installed, upgraded or kept as one unit."""
+
+    def installed(self, bundle=None) -> Project:
+        project = self.project(bundle or UNIT)
+        project.apply()
+        return project
+
+    def test_folder_files_are_installed_with_the_workflow(self):
+        project = self.project(UNIT)
+        report = project.apply()
+        self.assertEqual(project.actions(report), {wf(k): "installed" for k in UNIT})
+        for key, data in UNIT.items():
+            self.assertEqual(project.dest(key).read_bytes(), data)
+        self.assertEqual(project.manifest(), {wf(k): sha(v) for k, v in UNIT.items()})
+        self.assertEqual(project.validate(report)[0], 0)
+        self.assertEqual(set(project.actions(project.apply()).values()), {"unchanged"})
+
+    def test_invalid_bundles_fail_before_any_write(self):
+        cases = {
+            "nested folder": {**UNIT, "s/deep/x.py": b"x\n"},
+            "orphan folder": {"t.yml": b"t\n", "s/a.py": b"a\n"},
+            "bad name": {**UNIT, "s/bad name.py": b"x\n"},
+            "reserved name": {**UNIT, "s/con.py": b"x\n"},
+            "folder with bad name": {"x.yml": b"x\n", ".x/a.py": b"a\n"},
+        }
+        for label, bundle in cases.items():
+            with self.subTest(label=label):
+                project = self.project(bundle)
+                code, report, stderr = project.run()
+                self.assertNotEqual(code, 0)
+                self.assertIsNone(report)
+                self.assertIn("the extension package is invalid", stderr)
+                self.assertFalse((project.root / ".github").exists())
+        project = self.project({"s.yml": b"s\n"})
+        (project.skill / "github" / "workflows" / "s").mkdir()
+        code, _, stderr = project.run()
+        self.assertNotEqual(code, 0)
+        self.assertIn("is empty; the extension package is invalid", stderr)
+
+    def test_linked_bundle_entry_is_invalid(self):
+        project = self.project({"s.yml": b"s\n"})
+        target = project.skill / "elsewhere"
+        target.mkdir()
+        (target / "a.py").write_bytes(b"a\n")
+        try:
+            os.symlink(target, project.skill / "github" / "workflows" / "s", target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("symbolic links are not available")
+        code, _, stderr = project.run()
+        self.assertNotEqual(code, 0)
+        self.assertIn("the extension package is invalid", stderr)
+
+    def test_folder_path_that_is_a_file_stops_prepare(self):
+        project = self.project(UNIT)
+        project.dest("s").parent.mkdir(parents=True)
+        project.dest("s").write_bytes(b"not a folder\n")
+        code, report, stderr = project.run()
+        self.assertNotEqual(code, 0)
+        self.assertIsNone(report)
+        self.assertIn(".github/workflows/s must be a real directory", stderr)
+        self.assertEqual(project.manifest(), {})
+
+    def test_case_collision_covers_folder_files(self):
+        project = self.project(UNIT)
+        project.write_manifest({wf("s/A.py"): sha(b"a = 1\n")})
+        code, _, stderr = project.run()
+        self.assertNotEqual(code, 0)
+        self.assertIn("differ only by case", stderr)
+
+    def test_unmodified_placeholder_is_upgraded_and_folder_installed(self):
+        project = self.installed({"s.yml": PLACEHOLDER})
+        project.set_bundle(UNIT)
+        report = project.apply()
+        self.assertEqual(project.actions(report), {wf("s.yml"): "upgraded", wf("s/README.md"): "installed",
+                                                   wf("s/a.py"): "installed", wf("s/b.py"): "installed"})
+        self.assertEqual(project.manifest(), {wf(k): sha(v) for k, v in UNIT.items()})
+
+    def test_edited_placeholder_blocks_the_whole_unit(self):
+        project = self.installed({"s.yml": PLACEHOLDER})
+        project.dest("s.yml").write_bytes(b"local edit\n")
+        recorded = project.manifest()
+        project.set_bundle(UNIT)
+        results = project.results(project.apply())
+        self.assertEqual(results[wf("s.yml")], ("skipped-modified", FORCE_REASONS["modified"]))
+        for key in ("s/README.md", "s/a.py", "s/b.py"):
+            self.assertEqual(results[wf(key)], ("skipped-modified", blocked(wf("s.yml"), "was changed locally")))
+        self.assertFalse(project.dest("s").exists())
+        self.assertEqual(project.manifest(), recorded)
+
+    def test_edited_helper_blocks_the_unit_and_force_restores_it(self):
+        project = self.installed()
+        project.dest("s/a.py").write_bytes(b"edited\n")
+        project.set_bundle({**UNIT, "s.yml": b"workflow: 3\n", "s/b.py": b"b = 2\n"})
+        results = project.results(project.apply())
+        self.assertEqual(results[wf("s/a.py")], ("skipped-modified", FORCE_REASONS["modified"]))
+        why = blocked(wf("s/a.py"), "was changed locally")
+        self.assertEqual(results[wf("s.yml")], ("skipped-modified", why))
+        self.assertEqual(results[wf("s/b.py")], ("skipped-modified", why))
+        self.assertEqual(results[wf("s/README.md")][0], "unchanged")
+        self.assertEqual(project.dest("s.yml").read_bytes(), b"workflow: 2\n")
+        self.assertEqual(project.dest("s/b.py").read_bytes(), b"b = 1\n")
+
+        forced = project.actions(project.apply(force=True))
+        self.assertEqual(forced, {wf("s.yml"): "upgraded", wf("s/README.md"): "unchanged",
+                                  wf("s/a.py"): "overwritten", wf("s/b.py"): "upgraded"})
+        self.assertEqual(project.dest("s/a.py").read_bytes(), b"a = 1\n")
+        self.assertEqual(project.dest("s/b.py").read_bytes(), b"b = 2\n")
+
+    def test_hand_written_folder_file_blocks_the_unit_even_with_force(self):
+        project = self.installed({"s.yml": PLACEHOLDER})
+        project.dest("s/README.md").parent.mkdir()
+        project.dest("s/README.md").write_bytes(b"mine\n")
+        project.set_bundle(UNIT)
+        for force in (False, True):
+            with self.subTest(force=force):
+                results = project.results(project.apply(force=force))
+                self.assertEqual(results[wf("s/README.md")][0], "skipped-untracked")
+                why = blocked(wf("s/README.md"), "exists but was not installed by Prepare")
+                for key in ("s.yml", "s/a.py", "s/b.py"):
+                    self.assertEqual(results[wf(key)], ("skipped-untracked", why))
+                self.assertEqual(project.dest("s.yml").read_bytes(), PLACEHOLDER)
+                self.assertEqual(project.dest("s/README.md").read_bytes(), b"mine\n")
+                self.assertFalse(project.dest("s/a.py").exists())
+
+    def test_deleted_folder_file_is_reinstalled(self):
+        project = self.installed()
+        project.dest("s/b.py").unlink()
+        self.assertEqual(project.actions(project.apply()), {wf("s.yml"): "unchanged", wf("s/README.md"): "unchanged",
+                                                            wf("s/a.py"): "unchanged", wf("s/b.py"): "installed"})
+        self.assertEqual(project.dest("s/b.py").read_bytes(), b"b = 1\n")
+
+    def test_folder_file_no_longer_bundled_is_retired_and_does_not_block(self):
+        project = self.installed()
+        bundle = {k: v for k, v in UNIT.items() if k != "s/b.py"}
+        project.set_bundle({**bundle, "s/a.py": b"a = 2\n"})
+        project.dest("s/b.py").write_bytes(b"edited\n")
+        actions = project.actions(project.apply())
+        self.assertEqual(actions, {wf("s.yml"): "unchanged", wf("s/README.md"): "unchanged",
+                                   wf("s/a.py"): "upgraded", wf("s/b.py"): "retired"})
+        self.assertEqual(project.dest("s/b.py").read_bytes(), b"edited\n")
+
+    def test_units_are_independent(self):
+        project = self.installed({**UNIT, "other.yml": b"o: 1\n"})
+        project.dest("s/a.py").write_bytes(b"edited\n")
+        project.set_bundle({**UNIT, "s.yml": b"workflow: 3\n", "other.yml": b"o: 2\n"})
+        actions = project.actions(project.apply())
+        self.assertEqual(actions[wf("other.yml")], "upgraded")
+        self.assertEqual(actions[wf("s.yml")], "skipped-modified")
+
+    def test_interrupted_unit_is_completed_by_the_next_run(self):
+        project = self.project(UNIT)
+        self.assertEqual(project.run(PREPARE_TEST_FAULT="after-publish:s/a.py")[0], 70)
+        self.assertTrue(project.dest("s/a.py").is_file())
+        self.assertFalse(project.dest("s/b.py").exists())
+        self.assertEqual(project.actions(project.apply()), {wf("s.yml"): "unchanged", wf("s/README.md"): "unchanged",
+                                                            wf("s/a.py"): "unchanged", wf("s/b.py"): "installed"})
+        self.assertEqual(project.manifest(), {wf(k): sha(v) for k, v in UNIT.items()})
+        self.assertEqual(project.scratch(), [])
+
+    def test_failure_before_publishing_a_folder_file_is_retried(self):
+        project = self.project(UNIT)
+        self.assertEqual(project.run(PREPARE_TEST_FAULT="before-publish:s/b.py")[0], 70)
+        self.assertTrue((project.state / "pending.json").exists())
+        self.assertFalse(project.dest("s/b.py").exists())
+        self.assertEqual(project.actions(project.apply())[wf("s/b.py")], "installed")
+        self.assertEqual(project.scratch(), [])
+
+
 class WorkflowRunTests(ProjectTestCase):
     """Runs the shipped prepare.yml unchanged with the real Spec Kit CLI (skipped when unavailable).
 
@@ -714,14 +899,23 @@ class WorkflowRunTests(ProjectTestCase):
         state_file = project.root / ".specify" / "workflows" / "runs" / result["run_id"] / "state.json"
         return proc.returncode, result, json.loads(state_file.read_text(encoding="utf-8"))
 
+    def assert_bundle(self, project: Project) -> None:
+        for key, data in BUNDLE.items():
+            self.assertEqual(project.dest(key).read_bytes(), data, key)
+
+    def entries(self, action: str, reason: str) -> list[dict]:
+        """The report after a run on the installed bundle in which only speckit-sync.yml was changed."""
+        return [{"path": wf(key), "action": action if key == "speckit-sync.yml" else "unchanged",
+                 "reason": reason if key == "speckit-sync.yml" else UNCHANGED} for key in sorted(BUNDLE)]
+
     def changed_managed_file(self) -> Project:
-        project = self.project({"speckit-sync.yml": BUNDLED.read_bytes()})
+        project = self.project(BUNDLE)
         project.apply()
         project.dest("speckit-sync.yml").write_bytes(b"local edit\n")
         return project
 
     def test_shell_only_run_installs_and_records_outcome(self):
-        project = self.project({"speckit-sync.yml": BUNDLED.read_bytes()})
+        project = self.project(BUNDLE)
         code, result, state = self.run_workflow(project)
         self.assertEqual(code, 0, result)
         self.assertEqual(result["status"], "completed")
@@ -729,9 +923,9 @@ class WorkflowRunTests(ProjectTestCase):
         self.assertEqual(state["step_results"]["validate"]["status"], "completed")
         self.assertEqual(state["step_results"]["apply"]["output"]["data"],
                          {"force": False,
-                          "files": [{"path": wf("speckit-sync.yml"), "action": "installed",
-                                     "reason": "Destination did not exist."}]})
-        self.assertEqual(project.dest("speckit-sync.yml").read_bytes(), BUNDLED.read_bytes())
+                          "files": [{"path": wf(key), "action": "installed", "reason": "Destination did not exist."}
+                                    for key in sorted(BUNDLE)]})
+        self.assert_bundle(project)
 
     def test_force_true_overwrites_a_changed_managed_file(self):
         project = self.changed_managed_file()
@@ -740,11 +934,9 @@ class WorkflowRunTests(ProjectTestCase):
         self.assertEqual(state["status"], "completed")
         self.assertEqual(state["step_results"]["validate"]["status"], "completed")
         self.assertEqual(state["step_results"]["apply"]["output"]["data"],
-                         {"force": True,
-                          "files": [{"path": wf("speckit-sync.yml"), "action": "overwritten",
-                                     "reason": FORCE_REASONS["overwritten"]}]})
-        self.assertEqual(project.dest("speckit-sync.yml").read_bytes(), BUNDLED.read_bytes())
-        self.assertEqual(project.manifest(), {wf("speckit-sync.yml"): sha(BUNDLED.read_bytes())})
+                         {"force": True, "files": self.entries("overwritten", FORCE_REASONS["overwritten"])})
+        self.assert_bundle(project)
+        self.assertEqual(project.manifest(), {wf(key): sha(data) for key, data in BUNDLE.items()})
 
     def test_force_false_or_omitted_keeps_a_changed_managed_file(self):
         for inputs in ((), ("force=false",)):
@@ -753,9 +945,7 @@ class WorkflowRunTests(ProjectTestCase):
                 code, result, state = self.run_workflow(project, *inputs)
                 self.assertEqual(code, 0, result)
                 self.assertEqual(state["step_results"]["apply"]["output"]["data"],
-                                 {"force": False,
-                                  "files": [{"path": wf("speckit-sync.yml"), "action": "skipped-modified",
-                                             "reason": FORCE_REASONS["modified"]}]})
+                                 {"force": False, "files": self.entries("skipped-modified", FORCE_REASONS["modified"])})
                 self.assertEqual(project.dest("speckit-sync.yml").read_bytes(), b"local edit\n")
 
     def test_invalid_force_values_are_refused_before_a_run_starts(self):
@@ -786,10 +976,10 @@ class WorkflowRunTests(ProjectTestCase):
     def assert_installed(self, project: Project, code: int, result, state) -> None:
         self.assertEqual(code, 0, result)
         self.assertEqual(state["status"], "completed")
-        self.assertEqual(project.dest("speckit-sync.yml").read_bytes(), BUNDLED.read_bytes())
+        self.assert_bundle(project)
 
     def test_override_interpreter_in_a_folder_with_a_space(self):
-        project = self.project({"speckit-sync.yml": BUNDLED.read_bytes()})
+        project = self.project(BUNDLE)
         interpreter = make_venv(project.root.parent / "py env" / "venv")
         self.assertIn(" ", str(interpreter))
         for variable in python_candidates.OVERRIDES:
@@ -803,7 +993,7 @@ class WorkflowRunTests(ProjectTestCase):
                                                                   extra_env=extra))
 
     def test_project_venv_interpreter(self):
-        project = self.project({"speckit-sync.yml": BUNDLED.read_bytes()})
+        project = self.project(BUNDLE)
         make_venv(project.root / ".venv")
         candidate = python_candidates.select(project.root, env())
         self.assertEqual((candidate.value, candidate.source), (python_candidates.VENV, "project .venv"))
@@ -812,7 +1002,7 @@ class WorkflowRunTests(ProjectTestCase):
     def test_shipped_default_without_python_input(self):
         if not python_candidates.works("python3"):
             self.skipTest("python3 does not run Python 3 here")
-        project = self.project({"speckit-sync.yml": BUNDLED.read_bytes()})
+        project = self.project(BUNDLE)
         self.assert_installed(project, *self.run_workflow(project, python=None))
 
     def test_refused_python_values_start_no_run(self):

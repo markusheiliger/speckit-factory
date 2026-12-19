@@ -1,0 +1,27 @@
+# Sync workflow, run by workflows/sync.py once per batch of spec IDs.
+# One captured command step runs the public Status command headlessly. There is no shell step,
+# so the spec IDs never reach a shell; Spec Kit passes them to Copilot CLI as part of its prompt.
+schema_version: '1.0'
+workflow:
+  id: speckit-factory-sync
+  name: Sync
+  version: 0.1.0
+  author: Markus Heiliger
+  description: Evaluates and corrects the Status of the given specs with the Status command.
+  integration: copilot
+requires:
+  speckit_version: '>=1.4.8'
+  integrations:
+  - copilot
+inputs:
+  spec_ids:
+    type: string
+    required: true
+    description: Spec IDs to evaluate, separated by single spaces.
+steps:
+- id: status
+  command: speckit.factory.status
+  input:
+    args: '{{ inputs.spec_ids }}'
+  capture: true
+  timeout: 900

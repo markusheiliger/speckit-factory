@@ -177,9 +177,25 @@ Documentation is split by audience, and each audience has one home:
     `%%{init: {"flowchart": {"curve": "linear"}}}%%`.
   - Pages MUST be focused on one topic and MUST link to related pages instead of repeating their
     content. Every help page MUST be reachable from `docs/README.md`.
+  - How a bundled GitHub workflow works is described by its workflow companion page (below); help
+    pages MUST link to that page rather than restate it, and keep only setup, configuration and
+    troubleshooting for the workflow.
 - **Package entry page** (`src/factory/README.md`): a short introduction distributed with the
   extension. It MUST link to the user help using absolute repository URLs, because `docs/` is not
   distributed, and MUST NOT duplicate help content.
+- **Workflow companion pages** (`src/factory/github/workflows/<name>/README.md`): a GitHub workflow
+  bundled for Prepare MAY ship a companion page as the `README.md` of a folder with the workflow's
+  name next to it (for example `src/factory/github/workflows/speckit-sync/README.md` for
+  `speckit-sync.yml`), installed with the workflow into consumer projects. The page MUST NOT be
+  placed directly in `.github/workflows/`, where GitHub Agentic Workflows compile Markdown files as
+  workflows. A companion page:
+  - MUST be the single authoritative description of how its workflow works (triggers, jobs,
+    helpers, decisions and failure behavior);
+  - MUST visualize the flow with Mermaid flowcharts that use straight connectors by starting with
+    `%%{init: {"flowchart": {"curve": "linear"}}}%%`;
+  - MUST describe current behavior only;
+  - MUST link to the user help with absolute repository URLs for setup and configuration instead of
+    repeating that content, because `docs/` is not distributed.
 - **Repository overview** (`README.md`): a brief introduction that links to the user help and to
   the contributor guide.
 - **Contributor guide** (`CONTRIBUTING.md`): development, testing and release guidance for this
@@ -188,7 +204,9 @@ Documentation is split by audience, and each audience has one home:
 
 **Rationale**: Users find help by what they want to use or achieve, so help organized around
 commands and scenarios, linked from one entry page, is easier to navigate and keep current than a
-single long document. Flowcharts make multi-step workflow behavior visible at a glance.
+single long document. Flowcharts make multi-step workflow behavior visible at a glance. A bundled
+GitHub workflow is read where it is installed, so its companion page sits in a folder next to it
+in the consumer project and keeps the workflow file itself free of explanation.
 
 ## Development Workflow and Quality Gates
 
@@ -279,4 +297,4 @@ Implement already check constitutional compliance.
 - Compliance MUST be checked during planning and review; unresolved violations block
   implementation or merge.
 
-**Version**: 2.5.0 | **Ratified**: 2026-12-15 | **Last Amended**: 2026-12-18
+**Version**: 2.6.1 | **Ratified**: 2026-12-15 | **Last Amended**: 2026-12-19

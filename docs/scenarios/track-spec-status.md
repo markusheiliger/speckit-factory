@@ -42,4 +42,6 @@ the command can still succeed while Status stays stale. Factory evaluates failur
 the native command or observed by Graduate without recording evidence or hiding the original
 failure, but it cannot observe other early exits. Converge only evaluates; it records no evidence.
 
-To check or repair Status at any time, run [`/speckit-factory-status`](../commands/status.md).
+To check or repair Status at any time, run [`/speckit-factory-status`](../commands/status.md). To keep
+the Status on your default branch current without relying on local hooks, add the
+[sync workflow](sync-status-in-ci.md), which runs the same command in CI after every push.

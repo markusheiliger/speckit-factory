@@ -1,16 +1,189 @@
-# Placeholder installed by Spec Kit Factory's /speckit-factory-prepare.
-# It only runs when started manually and performs no synchronization or deployment.
+# Spec Kit sync, installed and upgraded by Spec Kit Factory's /speckit-factory-prepare together with
+# the folder speckit-sync/. Keeps the Status of the specs changed on the default branch current.
+# How it works: speckit-sync/README.md
+# Setup (secret, permissions, cost): https://github.com/markusheiliger/speckit-factory/blob/main/docs/scenarios/sync-status-in-ci.md
 name: Spec Kit sync
 
 on:
+  push:
   workflow_dispatch:
+    inputs:
+      spec_ids:
+        description: Spec IDs to evaluate, separated by spaces
+        required: true
+        type: string
 
 permissions: {}
 
+concurrency:
+  group: speckit-sync-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  SPECKIT_SOURCE: ${{ vars.SPECKIT_SOURCE || 'git+https://github.com/github/spec-kit.git@v{version}' }}
+  FACTORY_SOURCE: ${{ vars.FACTORY_SOURCE || 'https://github.com/markusheiliger/speckit-factory/releases/download/v{version}/speckit-factory.zip' }}
+
 jobs:
-  placeholder:
-    name: Placeholder
+  detect:
+    name: Detect affected specs
+    if: github.event_name == 'workflow_dispatch' || github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      spec_ids: ${{ steps.affected.outputs.spec_ids }}
+      unsafe_ids: ${{ steps.affected.outputs.unsafe_ids }}
+      count: ${{ steps.affected.outputs.count }}
+      mode: ${{ steps.affected.outputs.mode }}
+      base: ${{ steps.affected.outputs.base }}
+      speckit_version: ${{ steps.versions.outputs.speckit_version }}
+      speckit_from: ${{ steps.versions.outputs.speckit_from }}
+      factory_version: ${{ steps.versions.outputs.factory_version }}
+      factory_committed: ${{ steps.versions.outputs.factory_committed }}
+      speckit_source: ${{ steps.versions.outputs.speckit_source }}
+      factory_source: ${{ steps.versions.outputs.factory_source }}
+      timeout_minutes: ${{ steps.versions.outputs.timeout_minutes }}
     steps:
-      - name: Report placeholder
-        run: echo "Spec Kit sync is a placeholder. No synchronization or deployment is performed."
+      - name: Check out the pushed commit
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Find the affected specs
+        id: affected
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+          SPEC_IDS: ${{ inputs.spec_ids }}
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: python3 .github/workflows/speckit-sync/affected.py
+
+      - name: Resolve the recorded versions
+        id: versions
+        if: steps.affected.outputs.count != '0'
+        env:
+          COUNT: ${{ steps.affected.outputs.count }}
+        run: python3 .github/workflows/speckit-sync/versions.py
+
+  evaluate:
+    name: Evaluate Status
+    needs: detect
+    if: needs.detect.outputs.count != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ fromJSON(needs.detect.outputs.timeout_minutes) }}
+    permissions:
+      contents: read
+    outputs:
+      corrections: ${{ steps.report.outputs.corrections }}
+    steps:
+      - name: Check out the pushed commit
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Check the Copilot secret
+        id: secret
+        env:
+          COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
+        run: python3 .github/workflows/speckit-sync/evaluate.py secret
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Copilot CLI
+        run: npm install -g @github/copilot
+
+      - name: Install Spec Kit
+        env:
+          SPECKIT_RESOLVED: ${{ needs.detect.outputs.speckit_source }}
+        run: pipx install "$SPECKIT_RESOLVED"
+
+      - name: Check Spec Kit
+        id: speckit
+        env:
+          SPECKIT_VERSION: ${{ needs.detect.outputs.speckit_version }}
+        run: python3 .github/workflows/speckit-sync/evaluate.py speckit
+
+      - name: Install Factory
+        id: factory
+        env:
+          FACTORY_COMMITTED: ${{ needs.detect.outputs.factory_committed }}
+          FACTORY_RESOLVED: ${{ needs.detect.outputs.factory_source }}
+          FACTORY_VERSION: ${{ needs.detect.outputs.factory_version }}
+        run: python3 .github/workflows/speckit-sync/evaluate.py factory
+
+      - name: Write the spec IDs
+        id: ids
+        env:
+          SPEC_IDS: ${{ needs.detect.outputs.spec_ids }}
+          UNSAFE_IDS: ${{ needs.detect.outputs.unsafe_ids }}
+          SPECKIT_VERSION: ${{ needs.detect.outputs.speckit_version }}
+          SPECKIT_FROM: ${{ needs.detect.outputs.speckit_from }}
+          FACTORY_VERSION: ${{ needs.detect.outputs.factory_version }}
+          FACTORY_FROM: ${{ steps.factory.outputs.factory_from }}
+          SPECKIT_RESOLVED: ${{ needs.detect.outputs.speckit_source }}
+          FACTORY_RESOLVED: ${{ needs.detect.outputs.factory_source }}
+        run: python3 .github/workflows/speckit-sync/evaluate.py ids
+
+      - name: Run Status
+        id: status
+        env:
+          COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
+          COPILOT_ALLOW_ALL: "true"
+        run: python3 .specify/extensions/factory/workflows/sync.py --ids-file "$RUNNER_TEMP/ids.json" --out "$RUNNER_TEMP/sync"
+
+      - name: Report the results
+        id: report
+        if: always()
+        run: python3 .github/workflows/speckit-sync/evaluate.py report
+
+      - name: Upload the corrections
+        if: steps.report.outputs.corrections == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: speckit-sync
+          path: |
+            ${{ runner.temp }}/sync/corrections.patch
+            ${{ runner.temp }}/sync/results.json
+            ${{ runner.temp }}/sync/summary.md
+          if-no-files-found: error
+
+  apply:
+    name: Commit the corrections
+    needs: [detect, evaluate]
+    if: needs.evaluate.outputs.corrections == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Check out the default branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          token: ${{ github.token }}
+
+      - name: Download the corrections
+        uses: actions/download-artifact@v4
+        with:
+          name: speckit-sync
+          path: ${{ runner.temp }}/sync
+
+      - name: Commit the corrections
+        id: commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          REPOSITORY: ${{ github.repository }}
+          SYNC_DIR: ${{ runner.temp }}/sync
+        run: python3 .github/workflows/speckit-sync/apply.py

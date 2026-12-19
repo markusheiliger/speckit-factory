@@ -39,9 +39,10 @@ back to another workflow location.
    folder, next to this `SKILL.md`. In a standard Copilot project that is
    `.github/skills/speckit-factory-prepare/workflows/prepare.yml`. Resolve its absolute path from this
    skill's location, not from the current working directory. Never use a copy under `.specify/`. The
-   sibling helper `workflows/prepare.py` and at least one file under `github/workflows/` in the same
-   skill folder must also exist. If any is missing, report that the extension must be reinstalled or
-   the skill regenerated using the documented Factory install checks.
+   sibling helper `workflows/prepare.py` and at least one workflow file under `github/workflows/` in
+   the same skill folder must also exist (a workflow may come with a same-named folder of files it
+   uses, such as `github/workflows/speckit-sync/`). If any is missing, report that the extension must
+   be reinstalled or the skill regenerated using the documented Factory install checks.
 2. **CLIs**: require `specify` on PATH (`specify version`). Copilot CLI is not required.
 3. **Project root**: run `git rev-parse --show-toplevel`. The current working directory must be that
    repository root, and it must contain the `.specify/` directory of an initialized Spec Kit project.
@@ -147,6 +148,10 @@ the counts per action. Explain what needs the user's attention:
   and does not manage it. To let Prepare manage it, move or remove it and run Prepare again.
 - `retired`: the current Factory release no longer ships this workflow. Prepare neither deleted nor
   recreated it; remove it yourself if it is no longer needed.
+
+A workflow and the files in its same-named folder are written together or not at all. When a reason
+starts with `Not written because <path>`, that file was kept only because `<path>` in the same
+workflow folder is `skipped-modified` or `skipped-untracked`; resolving `<path>` resolves it too.
 
 Remind the user that Prepare only changed local files, recorded ownership in
 `.specify/factory/prepare/manifest.json` (commit it with the workflows), and did not commit or push.

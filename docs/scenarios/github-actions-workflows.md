@@ -5,6 +5,12 @@ Back to the [help overview](../README.md).
 Factory bundles GitHub Actions workflows that you can add to your repository and keep up to date
 across Factory upgrades, without overwriting your own changes.
 
+The bundled workflow `speckit-sync.yml` keeps the `Status` of the specs on your default branch
+current by running the Status command in CI after every push. It is installed together with its
+folder `.github/workflows/speckit-sync/`, which holds its helpers and a page describing how it
+works. It needs a repository secret before its first run; see
+[Keep spec Status current in CI](sync-status-in-ci.md).
+
 ## Add the workflows
 
 1. From the repository root, run [`/speckit-factory-prepare`](../commands/prepare.md).

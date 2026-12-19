@@ -90,9 +90,25 @@ Graduate's tests come in three layers, none of which need Copilot:
 
 Live Copilot behavior must still be verified in a consumer project.
 
-`tests/test_prepare.py` runs the Prepare helper in disposable projects, including injected
-interruptions through the test-only `PREPARE_TEST_FAULT` variable, and runs the shipped
-`workflows/prepare.yml` with the real Spec Kit CLI. None of these tests need Copilot.
+`tests/test_prepare.py` runs the Prepare helper in disposable projects, including workflow units (a
+workflow and its same-named folder installed, upgraded or kept together) and injected interruptions
+through the test-only `PREPARE_TEST_FAULT` variable, and runs the shipped `workflows/prepare.yml`
+with the real Spec Kit CLI. None of these tests need Copilot.
+
+The sync workflow has two test modules, neither of which needs Copilot:
+
+- `tests/test_sync.py` runs `workflows/sync.py` and the Spec Kit workflow `workflows/sync.yml` with
+  the real Spec Kit CLI in disposable projects, with the stand-in Copilot CLI
+  `tests/fake_copilot.py`. It is skipped without `specify`.
+- `tests/test_sync_workflow.py` checks the bundled GitHub workflow
+  `github/workflows/speckit-sync.yml` statically and runs its helpers in
+  `github/workflows/speckit-sync/` directly with the current interpreter, with stub `gh` and
+  `specify` commands, in temporary git repositories and against a local bare remote. It needs no
+  shell.
+
+Helpers bundled with a GitHub workflow (`src/factory/github/workflows/<name>/*.py`) use only the
+Python standard library, never import each other (so no `__pycache__` folder reaches the bundle,
+which Prepare would reject), and receive every value through the environment or fixed arguments.
 
 ## Release
 

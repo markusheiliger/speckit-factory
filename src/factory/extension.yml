@@ -52,6 +52,11 @@ provides:
         - "workflows/prepare.yml"
         - "workflows/prepare.py"
         - "github/workflows/speckit-sync.yml"
+        - "github/workflows/speckit-sync/README.md"
+        - "github/workflows/speckit-sync/affected.py"
+        - "github/workflows/speckit-sync/apply.py"
+        - "github/workflows/speckit-sync/evaluate.py"
+        - "github/workflows/speckit-sync/versions.py"
 
 hooks:
   before_specify:

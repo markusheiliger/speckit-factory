@@ -5,7 +5,8 @@ Back to the [help overview](../README.md). Used in the scenario
 
 Status checks the recorded `**Status**` of specs and corrects it when it is wrong. Factory's
 lifecycle hooks run the same evaluation automatically; run the command yourself to check a spec on
-demand or a batch of specs.
+demand or a batch of specs. The bundled [sync workflow](../scenarios/sync-status-in-ci.md) also runs
+it in CI on your default branch.
 
 ## Invocation
 

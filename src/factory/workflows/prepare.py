@@ -10,10 +10,13 @@ Both modes read the optional $PREPARE_FORCE (``true`` or ``false``; unset means 
 refuse any other value before touching any state. With force, a Prepare-managed file that was
 changed locally is replaced with the bundled content; nothing else changes.
 
-Bundled sources live in ``../github/workflows/`` relative to this file. Ownership is
-recorded in ``.specify/factory/prepare/manifest.json`` (repository-relative path ->
-SHA-256 of the bytes Prepare last published). At most one publication is in flight; it
-is described by ``pending.json`` so an interrupted run can be retried safely.
+Bundled sources live in ``../github/workflows/`` relative to this file: workflow files
+(``<stem>.yml``) and, optionally, one folder per workflow named ``<stem>`` with regular files
+the workflow uses. A workflow and its folder form a unit: when any file of a unit would be
+kept, no file of that unit is written. Ownership is recorded in
+``.specify/factory/prepare/manifest.json`` (repository-relative path -> SHA-256 of the bytes
+Prepare last published). At most one publication is in flight; it is described by
+``pending.json`` so an interrupted run can be retried safely.
 """
 
 from __future__ import annotations
@@ -34,6 +37,7 @@ PENDING_VERSION = 1
 WORKFLOWS = (".github", "workflows")
 STATE = (".specify", "factory", "prepare")
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.ya?ml$")
+FILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 RESERVED = re.compile(r"^(con|prn|aux|nul|com[0-9]|lpt[0-9])$", re.IGNORECASE)
 DIGEST = re.compile(r"^[0-9a-f]{64}$")
 SCRATCH = re.compile(r"^\.prepare-[0-9a-f]{32}\.(stage|swap)$")
@@ -55,6 +59,11 @@ REASONS = {
     "appeared-during-run": "Destination appeared during the run; left unchanged.",
     "retired": "No longer bundled; file and record left unchanged.",
 }
+BLOCKED = {
+    "modified": "was changed locally",
+    "not-regular": "is not a regular file",
+    "untracked": "exists but was not installed by Prepare",
+}
 
 
 class PrepareError(Exception):
@@ -73,12 +82,29 @@ def valid_name(name: str) -> bool:
     return bool(NAME.match(name)) and not RESERVED.match(name.split(".", 1)[0])
 
 
+def valid_file(name: str) -> bool:
+    return bool(FILE.match(name)) and not RESERVED.match(name.split(".", 1)[0])
+
+
+def valid_key(key: str) -> bool:
+    """A workflow (``a.yml``) or a file in a workflow's folder (``a/helper.py``)."""
+    parts = key.split("/")
+    if len(parts) == 1:
+        return valid_name(key)
+    return len(parts) == 2 and valid_file(parts[0]) and valid_file(parts[1])
+
+
+def unit_of(key: str) -> str:
+    """The unit a key belongs to: the workflow's stem."""
+    return key.split("/", 1)[0] if "/" in key else re.sub(r"\.ya?ml$", "", key)
+
+
 def name_of(path: str) -> str | None:
     prefix = rel_path("")
     if not isinstance(path, str) or not path.startswith(prefix):
         return None
     name = path[len(prefix):]
-    return name if valid_name(name) else None
+    return name if valid_key(name) else None
 
 
 def _reject_constant(value):
@@ -232,12 +258,30 @@ def load_bundle(helper: Path) -> dict[str, bytes]:
         raise PrepareError(f"Bundled workflow folder {source} is missing; reinstall the extension "
                            "or regenerate the Prepare skill.")
     bundle: dict[str, bytes] = {}
+    folders: list[str] = []
     for entry in sorted(os.listdir(source)):
         path = source / entry
-        if not valid_name(entry) or not is_regular(lstat(path)):
-            raise PrepareError(f"Bundled workflow {entry!r} is not a regular .yml or .yaml file "
-                               "with a portable name; the extension package is invalid.")
-        bundle[entry] = path.read_bytes()
+        st = lstat(path)
+        if valid_name(entry) and is_regular(st):
+            bundle[entry] = path.read_bytes()
+        elif valid_file(entry) and st is not None and not is_link_like(st) and stat.S_ISDIR(st.st_mode):
+            folders.append(entry)
+        else:
+            raise PrepareError(f"Bundled workflow {entry!r} is not a regular .yml or .yaml file or a "
+                               "workflow folder with a portable name; the extension package is invalid.")
+    for folder in folders:
+        if f"{folder}.yml" not in bundle and f"{folder}.yaml" not in bundle:
+            raise PrepareError(f"Bundled folder {folder!r} has no matching workflow; "
+                               "the extension package is invalid.")
+        entries = sorted(os.listdir(source / folder))
+        if not entries:
+            raise PrepareError(f"Bundled folder {folder!r} is empty; the extension package is invalid.")
+        for entry in entries:
+            path = source / folder / entry
+            if not valid_file(entry) or not is_regular(lstat(path)):
+                raise PrepareError(f"Bundled file {folder}/{entry!r} is not a regular file with a portable "
+                                   "name; the extension package is invalid.")
+            bundle[f"{folder}/{entry}"] = path.read_bytes()
     if not bundle:
         raise PrepareError(f"Bundled workflow folder {source} is empty; the extension package is invalid.")
     return bundle
@@ -304,46 +348,78 @@ class Prepare:
             self.manifest = load_manifest(self.manifest_path)
             check_collisions(list(bundle) + [name_of(p) for p in self.manifest])
             self.recover()
-            files = []
-            for path in sorted(set(map(rel_path, bundle)) | set(self.manifest)):
-                name = name_of(path)
-                if name not in bundle:
-                    action, reason = "retired", "retired"
-                else:
-                    action, reason = self.apply(path, name, bundle[name])
-                files.append({"path": path, "action": action, "reason": REASONS[reason]})
+            paths = sorted(set(map(rel_path, bundle)) | set(self.manifest))
+            units: dict[str, list[str]] = {}
+            for path in paths:
+                units.setdefault(unit_of(name_of(path)), []).append(path)
+            results: dict[str, tuple[str, str]] = {}
+            for unit in sorted(units):
+                results.update(self.apply_unit(units[unit], bundle))
+            files = [{"path": path, "action": results[path][0], "reason": results[path][1]} for path in paths]
         report = {"force": self.force, "files": files}
         validate_report(report, self.force)
         return report
 
-    def apply(self, path: str, name: str, data: bytes) -> tuple[str, str]:
-        dest = self.root.joinpath(*WORKFLOWS, name)
+    def apply_unit(self, paths: list[str], bundle: dict[str, bytes]) -> dict[str, tuple[str, str]]:
+        """Decide every file of a unit, then write all of it or none of it."""
+        decisions = {}
+        for path in paths:
+            name = name_of(path)
+            decisions[path] = ("retired", "retired", None) if name not in bundle else self.decide(path, name, bundle[name])
+        blocker = next((p for p in paths if decisions[p][0] in ("skipped-modified", "skipped-untracked")), None)
+        results = {}
+        for path in paths:
+            action, reason, write = decisions[path]
+            if write is None:
+                results[path] = (action, REASONS[reason])
+            elif write[0] == "realign":
+                self.manifest[path] = write[1]
+                save_manifest(self.manifest_path, self.manifest)
+                results[path] = (action, REASONS[reason])
+            elif blocker is not None:
+                blocked_action, blocked_reason, _ = decisions[blocker]
+                results[path] = (blocked_action, f"Not written because {blocker} {BLOCKED[blocked_reason]}; "
+                                                 "left unchanged.")
+            else:
+                name = name_of(path)
+                skipped = self.publish(path, name, bundle[name], expected=write[1])
+                action, reason = skipped or (action, reason)
+                results[path] = (action, REASONS[reason])
+        return results
+
+    def decide(self, path: str, name: str, data: bytes):
+        """Return (action, reason, write) without writing; write is None, ('publish', expected) or ('realign', digest)."""
+        if "/" in name:
+            folder = self.root.joinpath(*WORKFLOWS, name.split("/", 1)[0])
+            st = lstat(folder)
+            if st is not None and (is_link_like(st) or not stat.S_ISDIR(st.st_mode)):
+                raise PrepareError(f"{rel_path(name.split('/', 1)[0])} must be a real directory, "
+                                   "not a file, link or junction.")
+        dest = self.root.joinpath(*WORKFLOWS, *name.split("/"))
         recorded = self.manifest.get(path)
         st = lstat(dest)
         if st is None:
-            return self.publish(path, name, data, expected=None) or (
-                "installed", "installed" if recorded is None else "reinstalled")
+            return "installed", "installed" if recorded is None else "reinstalled", ("publish", None)
         if recorded is None:
-            return "skipped-untracked", "untracked"
+            return "skipped-untracked", "untracked", None
         if not is_regular(st):
-            return "skipped-modified", "not-regular"
+            return "skipped-modified", "not-regular", None
         current = sha256(dest.read_bytes())
         if current != recorded:
             if not self.force:
-                return "skipped-modified", "modified"
+                return "skipped-modified", "modified", None
             if current == sha256(data):
-                self.manifest[path] = current
-                save_manifest(self.manifest_path, self.manifest)
-                return "unchanged", "realigned"
-            return self.publish(path, name, data, expected=current) or ("overwritten", "overwritten")
+                return "unchanged", "realigned", ("realign", current)
+            return "overwritten", "overwritten", ("publish", current)
         if current == sha256(data):
-            return "unchanged", "unchanged"
-        return self.publish(path, name, data, expected=recorded) or ("upgraded", "upgraded")
+            return "unchanged", "unchanged", None
+        return "upgraded", "upgraded", ("publish", recorded)
 
     def publish(self, path: str, name: str, data: bytes, expected: str | None):
         """Publish data at path. Return None on success or an (action, reason) when skipped."""
         self.workflows = safe_dir(self.root, WORKFLOWS, create=True)
-        dest = self.workflows / name
+        folder = safe_dir(self.root, WORKFLOWS + tuple(name.split("/")[:-1]), create=True)
+        dest = folder / name.split("/")[-1]
         token = secrets.token_hex(16)
         stage = self.workflows / f".prepare-{token}.stage"
         swap = self.workflows / f".prepare-{token}.swap"

@@ -7,8 +7,14 @@ Prepare installs the GitHub Actions workflows bundled with Factory into your pro
 `.github/workflows/` folder and safely upgrades them in later runs. Installing or upgrading the
 extension never changes `.github/workflows/`; run Prepare when you want the bundled workflows.
 
-The current release bundles one placeholder, `speckit-sync.yml`. It runs only when started
-manually, requests no repository permissions and performs no synchronization or deployment.
+The current release bundles `speckit-sync.yml` and its folder `speckit-sync/`. The workflow keeps the
+`Status` of the specs on the default branch current; see
+[Keep spec Status current in CI](../scenarios/sync-status-in-ci.md) for its setup.
+
+A workflow and its same-named folder form a unit: Prepare installs, upgrades or keeps them together.
+If any file of the unit is kept (`skipped-modified` or `skipped-untracked`), no file of that unit is
+written, and each file that would have been written reports the same action with the reason
+`Not written because <path> …; left unchanged.`, naming the file that blocked it.
 
 ## Invocation
 
@@ -65,9 +71,11 @@ the outcome from `.specify/workflows/runs/<run_id>/state.json`; it never inspect
 workflow files itself.
 
 Bundled sources live in the extension's `github/` folder, which mirrors your `.github/`. Prepare
-processes only `github/workflows/`.
+processes only `github/workflows/`: its workflow files and, for each, an optional same-named folder
+of files the workflow uses.
 
-For each bundled or previously installed workflow file, `apply` decides as follows:
+For each bundled or previously installed file, `apply` decides as follows, then applies the unit
+rule above:
 
 ```mermaid
 %%{init: {"flowchart": {"curve": "linear"}}}%%

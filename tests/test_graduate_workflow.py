@@ -469,7 +469,8 @@ class InstallationTests(unittest.TestCase):
             for resource in ("workflows/graduate.py", "workflows/phase.py"):
                 self.assertEqual((graduate / resource).read_bytes(), (source / resource).read_bytes(), resource)
             prepare = skills / "speckit-factory-prepare"
-            for resource in ("workflows/prepare.yml", "workflows/prepare.py", "github/workflows/speckit-sync.yml"):
+            bundled = [p.relative_to(source).as_posix() for p in (source / "github").rglob("*") if p.is_file()]
+            for resource in ("workflows/prepare.yml", "workflows/prepare.py", *bundled):
                 self.assertEqual((prepare / resource).read_bytes(), (source / resource).read_bytes(), resource)
             self.assertFalse((project / ".github" / "workflows" / "speckit-sync.yml").exists())
             for name in (

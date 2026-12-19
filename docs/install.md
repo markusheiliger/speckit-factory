@@ -76,9 +76,11 @@ until releases pass `0.3.0` again; reinstall to move to a dev or release package
 - Each skill appears once in Copilot, and all four generated `SKILL.md` files exist.
 - Graduate's skill folder contains `workflows/graduate.yml`, `workflows/graduate.py` and
   `workflows/phase.py`. Prepare's
-  skill folder contains `workflows/prepare.yml`, `workflows/prepare.py` and
-  `github/workflows/speckit-sync.yml`. Installing or upgrading does not write
-  `.github/workflows/`; run [Prepare](commands/prepare.md) for that.
+  skill folder contains `workflows/prepare.yml`, `workflows/prepare.py`,
+  `github/workflows/speckit-sync.yml` and the folder `github/workflows/speckit-sync/`. Installing or
+  upgrading does not write `.github/workflows/`; run [Prepare](commands/prepare.md) for that.
+- `.specify/extensions/factory/workflows/` contains `sync.yml` and `sync.py`, which the
+  [sync workflow](scenarios/sync-status-in-ci.md) uses in CI.
 - `.specify/extensions.yml` has the enabled `before_specify` hook for `speckit.factory.timestamp`
   and ten Status hooks for `speckit.factory.status`: after Specify, Clarify, Plan, Tasks, Analyze,
   Implement and Converge, and before Plan, Tasks and Analyze.

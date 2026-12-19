@@ -82,6 +82,7 @@ itself.
 - [Declare dependencies between specs](scenarios/spec-dependencies.md)
 - [Share readiness evidence with your team](scenarios/readiness-evidence.md)
 - [Add Factory's GitHub Actions workflows](scenarios/github-actions-workflows.md)
+- [Keep spec Status current in CI](scenarios/sync-status-in-ci.md)
 - [Name spec directories with UTC timestamps](scenarios/utc-spec-directories.md)
 
 ## Contributing
