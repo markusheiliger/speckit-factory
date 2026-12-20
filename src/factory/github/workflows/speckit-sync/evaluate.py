@@ -45,11 +45,11 @@ def summary(text: str) -> None:
         handle.write(text)
 
 
-def specify(*args: str) -> subprocess.CompletedProcess:
+def specify(*args: str, answer: str = "") -> subprocess.CompletedProcess:
     program = shutil.which("specify")
     if not program:
         fail("The specify command is not on PATH after installing Spec Kit.")
-    return subprocess.run([program, *args], capture_output=True, text=True, encoding="utf-8",
+    return subprocess.run([program, *args], input=answer, capture_output=True, text=True, encoding="utf-8",
                           errors="replace", check=False)
 
 
@@ -89,7 +89,8 @@ def factory() -> None:
         if registered_factory() is not None:
             args.append("--force")
         source, line = "installed", f"Factory: installed from `{resolved}`"
-    proc = specify(*args)
+    # specify asks to confirm every --from install; the configured source is the confirmation.
+    proc = specify(*args, answer="y\n" if source == "installed" else "")
     sys.stdout.write(proc.stdout or "")
     sys.stdout.write(proc.stderr or "")
     if proc.returncode:

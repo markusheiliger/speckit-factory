@@ -55,6 +55,9 @@ if args == ["--version"]:
     print("specify " + os.environ.get("FAKE_SPECIFY_VERSION", ""))
     sys.exit(0)
 if args[:2] == ["extension", "add"]:
+    if "--from" in args and sys.stdin.readline().strip().lower() != "y":
+        print("Continue with installation? [y/N]: Aborted.")
+        sys.exit(1)
     extension = Path(".specify", "extensions", "factory")
     if os.environ.get("FAKE_SPECIFY_SYNC") == "1":
         (extension / "workflows").mkdir(parents=True, exist_ok=True)
