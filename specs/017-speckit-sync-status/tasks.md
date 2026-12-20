@@ -159,7 +159,7 @@ folder would otherwise make Prepare reject the bundle.
 
 - [X] T041 Review `src/factory/github/workflows/speckit-sync.yml`, the four helpers, `src/factory/workflows/sync.py` and `prepare.py` against the three contracts: every failure prefix in [contracts/sync-github-workflow.md](contracts/sync-github-workflow.md) "Failure messages", the run summary layout, FR-006 (no ID or file name reaches a shell or script text), SC-007 (no step longer than one command), no helper imports a sibling, and the companion page matches the final behavior.
 - [X] T042 Run the full suite `python -m unittest discover -s tests` on Windows and on Linux (WSL copy in `/tmp` per quickstart prerequisites); confirm no `__pycache__` appears under `src/factory/github/`; record the results in the "Recorded results" table of `specs/017-speckit-sync-status/quickstart.md`.
-- [ ] T043 Manual: run consumer checks C1–C3 of `specs/017-speckit-sync-status/quickstart.md` on Windows and WSL in disposable Spec Kit projects (never in this repository), and record the results there.
+- [X] T043 Manual: run consumer checks C1–C3 of `specs/017-speckit-sync-status/quickstart.md` on Windows and WSL in disposable Spec Kit projects (never in this repository), and record the results there.
 - [ ] T044 Manual: run live checks L1–L10 of `specs/017-speckit-sync-status/quickstart.md` in a disposable GitHub repository with the secret and the pull-request setting, and record the results there (FR-030 live run).
 - [X] T045 Delete the prototype project `%TEMP%\syncproto-eb8b4d` and any other temporary projects created for this feature.
 
